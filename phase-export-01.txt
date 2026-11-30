@@ -167,3 +167,74 @@ foreach ($q in @(
 
 ------------------------
 
+$Org = 'sf-cargill15'
+$app = '(?i)(GP|SJO|ROSPBU|BMCRF|ROS_|Invoice|Factura)'
+function Get-SfList([string]$Type, [string]$Folder = '') {
+  $a = @('org', 'list', 'metadata', '--metadata-type', $Type, '--target-org', $Org, '--json')
+  if ($Folder) { $a += @('--folder', $Folder) }
+  $out = & sf @a 2>$null | Out-String
+  try { $j = $out | ConvertFrom-Json } catch { return @() }
+  if ($j.status -ne 0) { return @() }
+  return @(@($j.result) | Where-Object { $_ } | ForEach-Object { $_.fullName })
+}
+function Get-SfRows([string]$Q) {
+  $out = sf data query --target-org $Org --query $Q --json 2>$null | Out-String
+  try { $j = $out | ConvertFrom-Json } catch { Write-Host '  parse error'; return @() }
+  if ($j.status -ne 0) { Write-Host "  $($j.name)"; return @() }
+  return @($j.result.records)
+}
+'== A1. Listing e-mail templates and reports'
+$refT = @(Get-ChildItem force-app -Recurse -Include *.workflow-meta.xml, *.flow-meta.xml -ErrorAction SilentlyContinue |
+    ForEach-Object { [regex]::Matches((Get-Content $_.FullName -Raw -Encoding UTF8), '<template>([^<]+)</template>') |
+        ForEach-Object { $_.Groups[1].Value } }) | Sort-Object -Unique
+"Templates referenced by workflow alerts / flows: $($refT.Count)"
+$tplFolders = @(Get-SfList 'EmailFolder') + @('unfiled$public')
+$tpl = @(foreach ($f in $tplFolders) {
+    foreach ($t in Get-SfList 'EmailTemplate' $f) { if ($t -match $app -or $refT -contains $t) { $t } } })
+$repFolders = @(Get-SfList 'ReportFolder')
+$rep = @(foreach ($f in $repFolders) {
+    foreach ($r in Get-SfList 'Report' $f) { if ($r -match $app) { $r } } })
+"E-mail folders: $($tplFolders.Count), app templates kept: $($tpl.Count)"
+"Report folders: $($repFolders.Count), app reports kept: $($rep.Count)"
+$members = [ordered]@{
+  EmailTemplate         = @(@($tpl | ForEach-Object { ($_ -split '/')[0] }) + $tpl | Where-Object { $_ -and $_ -ne 'unfiled$public' } | Sort-Object -Unique)
+  Report                = @(@($rep | ForEach-Object { ($_ -split '/')[0] }) + $rep | Where-Object { $_ -and $_ -ne 'unfiled$public' } | Sort-Object -Unique)
+  EmailServicesFunction = @('*')
+  RemoteSiteSetting     = @('*')
+  NamedCredential       = @('*')
+}
+$ver = '60.0'
+try { $v = (Get-Content sfdx-project.json -Raw | ConvertFrom-Json).sourceApiVersion; if ($v) { $ver = $v } } catch {}
+$xml = @('<?xml version="1.0" encoding="UTF-8"?>', '<Package xmlns="http://soap.sforce.com/2006/04/metadata">')
+foreach ($k in $members.Keys) {
+  if ($members[$k].Count -eq 0) { continue }
+  $xml += '  <types>'
+  $xml += @($members[$k] | ForEach-Object { "    <members>$([Security.SecurityElement]::Escape($_))</members>" })
+  $xml += "    <name>$k</name>", '  </types>'
+}
+$xml += "  <version>$ver</version>", '</Package>'
+New-Item -ItemType Directory -Force manifest | Out-Null
+$xml | Set-Content manifest\package-19-topup.xml -Encoding UTF8
+'Saved manifest\package-19-topup.xml'
+'== A2. Retrieve (download only)'
+$out = sf project retrieve start --manifest manifest\package-19-topup.xml --target-org $Org --wait 30 --json 2>$null | Out-String
+try { $j = $out | ConvertFrom-Json } catch { $j = $null }
+if (-not $j) { 'Retrieve: could not read the result' }
+elseif ($j.status -ne 0) { "Retrieve failed: $($j.name)" }
+else {
+  @($j.result.files) | Group-Object type | ForEach-Object {
+    [pscustomobject]@{ Type = $_.Name; Files = $_.Count; Problems = @($_.Group | Where-Object { $_.state -eq 'Failed' }).Count } } |
+    Format-Table -AutoSize | Out-String -Width 200
+}
+'== B. ROSPBU invoice attachments by file type'
+$att = Get-SfRows "SELECT Name, ContentType, BodyLength FROM Attachment WHERE Parent.Type = 'ROSPBU_Invoice__c'"
+$att | Group-Object { $ext = [IO.Path]::GetExtension("$($_.Name)").ToLower(); if ($ext) { $ext } else { '(none)' } }, ContentType |
+  ForEach-Object { [pscustomobject]@{ ExtensionAndType = $_.Name; Files = $_.Count
+      AvgMB = [math]::Round((($_.Group | Measure-Object BodyLength -Average).Average) / 1MB, 2) } } |
+  Sort-Object Files -Descending | Select-Object -First 15 | Format-Table -AutoSize | Out-String -Width 200
+'== C. Library files (Salesforce Files): what they are linked to'
+$cdl = Get-SfRows 'SELECT LinkedEntity.Type FROM ContentDocumentLink WHERE ContentDocumentId IN (SELECT ContentDocumentId FROM ContentVersion WHERE IsLatest = true)'
+$cdl | Group-Object { $_.LinkedEntity.Type } | ForEach-Object { [pscustomobject]@{ LinkedTo = $(if ($_.Name) { $_.Name } else { '(unknown)' }); Links = $_.Count } } |
+  Sort-Object Links -Descending | Format-Table -AutoSize | Out-String -Width 200
+
+---------------------
