@@ -295,3 +295,308 @@
 
 -------------------------------------
 
+& { $t = 'BMCRF_GP_Invoice__c','SJO_Invoice__c','ROSPBU_Invoice__c','BMCRF_GP_PONumber__c','BMCRF_GP_PO_Entry_Imputation_Table__c','SJO_Code_Table__c','ROSPBU_Code_Table__c','SJO_Invoice_Custom_History__c','SJO_Configuration_Data__c','ROSPBU_Configuration_Data__c','SJO_CUIT__c','ROSPBU_CUIT__c','Attachment','User','attachments-to-download','lookup-check','row-counts'; foreach ($n in $t) { Remove-Item "data\$n.csv" -ErrorAction SilentlyContinue }; Remove-Item data\parts\*-ids.txt, data\parts\*-main.csv, data\parts\*-parents.csv, data\parts\*-ref.csv -ErrorAction SilentlyContinue; "Files left in data: $(@(Get-ChildItem data -Filter *.csv).Count)" }
+
+-------------------------------------
+
+& {
+  $Org = 'sf-cargill15'
+  $D = 'data'
+  $P = 'data\parts'
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  $utf8 = New-Object Text.UTF8Encoding $false
+  New-Item -ItemType Directory -Force $D, $P | Out-Null
+  function Get-FullPath([string]$Path) { Join-Path (Get-Location).Path $Path }
+  function Write-Log([string]$Msg) {
+    $l = '{0:HH:mm:ss} {1}' -f (Get-Date), $Msg
+    Write-Host $l
+    Add-Content (Get-FullPath "$D\export-log.txt") $l -Encoding UTF8
+  }
+
+  $help = sf data export bulk --help 2>$null | Out-String
+  $UseFile = $help -match 'query-file'
+  $Chunk = if ($UseFile) { 2500 } else { 150 }
+  Write-Log "Start. Bulk query from file: $UseFile, ids per query: $Chunk"
+
+  function Get-Records([string]$Q) {
+    $out = sf data query --target-org $Org --query $Q --json 2>$null | Out-String
+    try { $j = $out | ConvertFrom-Json } catch { Write-Log '  query: parse error'; return @() }
+    if ($j.status -ne 0) { Write-Log "  query failed: $($j.name)"; return @() }
+    return @($j.result.records)
+  }
+  $Desc = @{}
+  function Get-Desc([string]$Obj) {
+    if (-not $Desc.ContainsKey($Obj)) {
+      $out = sf sobject describe --sobject $Obj --target-org $Org --json 2>$null | Out-String
+      try { $Desc[$Obj] = @(($out | ConvertFrom-Json).result.fields) } catch { $Desc[$Obj] = @() }
+    }
+    return $Desc[$Obj]
+  }
+  function Get-Fields([string]$Obj, [string[]]$Skip = @()) {
+    @(Get-Desc $Obj | Where-Object { $_.type -notin 'address', 'location', 'base64' -and $_.name -notin $Skip } |
+        ForEach-Object { $_.name })
+  }
+  function Get-RefFields([string]$Obj, [string]$Target) {
+    @(Get-Desc $Obj | Where-Object { @($_.referenceTo) -contains $Target } | ForEach-Object { $_.name })
+  }
+  function Get-Count([string]$File) { if (Test-Path $File) { @(Import-Csv $File).Count } else { 0 } }
+  function Get-Col([string]$Name, [string]$Col) {
+    $f = "$D\$Name.csv"
+    if (-not (Test-Path $f)) { return @() }
+    @(Import-Csv $f | ForEach-Object { $_.$Col } | Where-Object { $_ })
+  }
+  function Get-RefValues([string]$Obj, [string]$Target) {
+    $cols = Get-RefFields $Obj $Target
+    if (-not $cols.Count -or -not (Test-Path "$D\$Obj.csv")) { return @() }
+    @(Import-Csv "$D\$Obj.csv" | ForEach-Object { $r = $_; foreach ($c in $cols) { $r.$c } } | Where-Object { $_ } | Sort-Object -Unique)
+  }
+  function Invoke-Bulk([string]$File, [string]$Q) {
+    if (Test-Path $File) { Remove-Item $File }
+    if ($UseFile) {
+      $qf = "$P\query.soql"
+      [IO.File]::WriteAllText((Get-FullPath $qf), $Q, $utf8)
+      sf data export bulk --query-file $qf --output-file $File --result-format csv --wait 60 --target-org $Org 2>$null | Out-Null
+    } else {
+      sf data export bulk --query $Q --output-file $File --result-format csv --wait 60 --target-org $Org 2>$null | Out-Null
+    }
+    if ((Test-Path $File) -and ((Get-Item $File).Length -gt 0)) { return $true }
+    $qf = "$P\query.soql"
+    [IO.File]::WriteAllText((Get-FullPath $qf), $Q, $utf8)
+    $out = sf data query --file $qf --target-org $Org --json 2>$null | Out-String
+    try { $j = $out | ConvertFrom-Json } catch { return $false }
+    if ($j.status -ne 0 -or -not @($j.result.records).Count) { return $false }
+    $cols = @(($Q -replace '^SELECT\s+(.+?)\s+FROM\s.*$', '$1') -split ',\s*')
+    @($j.result.records) | Select-Object $cols | Export-Csv $File -NoTypeInformation -Encoding UTF8
+    Write-Log '  (bulk refused, normal query used)'
+    return $true
+  }
+  function Write-Header([string]$Dest, [string[]]$Fields) {
+    [IO.File]::WriteAllText((Get-FullPath $Dest), (($Fields -join ',') + "`n"), $utf8)
+  }
+  function Merge-Csv([string[]]$Parts, [string]$Dest, [string[]]$Fields) {
+    $sb = New-Object Text.StringBuilder
+    $first = $true
+    foreach ($pf in $Parts) {
+      if (-not (Test-Path $pf)) { continue }
+      $t = [IO.File]::ReadAllText((Get-FullPath $pf), [Text.Encoding]::UTF8)
+      if (-not $t.Trim()) { continue }
+      if (-not $first) { $i = $t.IndexOf("`n"); if ($i -lt 0) { continue }; $t = $t.Substring($i + 1) }
+      if ($t -and -not $t.EndsWith("`n")) { $t += "`n" }
+      [void]$sb.Append($t)
+      $first = $false
+    }
+    if ($first) { Write-Header $Dest $Fields } else { [IO.File]::WriteAllText((Get-FullPath $Dest), $sb.ToString(), $utf8) }
+  }
+  function Export-Where([string]$Name, [string]$Obj, [string[]]$Fields, [string]$Where = '') {
+    $dest = "$D\$Name.csv"
+    if (Test-Path $dest) { Write-Log "$Name exists, skipped"; return }
+    if (-not $Fields.Count) { Write-Log "$Name SKIPPED: no readable fields"; return }
+    $q = "SELECT $($Fields -join ', ') FROM $Obj"
+    if ($Where) { $q += " WHERE $Where" }
+    if (-not (Invoke-Bulk $dest $q)) { Write-Header $dest $Fields; Write-Log "  $Name : no rows or export failed" }
+    Write-Log "$Name : $(Get-Count $dest) rows"
+  }
+  function Export-ByIds([string]$Name, [string]$Obj, [string[]]$Fields, [string[]]$Keys, [string[]]$Ids, [int]$Size = $Chunk) {
+    $dest = "$D\$Name.csv"
+    if (Test-Path $dest) { Write-Log "$Name exists, skipped"; return }
+    if (-not $Fields.Count -or -not $Keys.Count) { Write-Log "$Name SKIPPED: no fields or no link field"; return }
+    $Ids = @($Ids | Where-Object { $_ } | Sort-Object -Unique)
+    $parts = @()
+    for ($i = 0; $i -lt $Ids.Count; $i += $Size) {
+      $c = @($Ids[$i..([math]::Min($i + $Size, $Ids.Count) - 1)])
+      $in = "('" + ($c -join "','") + "')"
+      $w = ($Keys | ForEach-Object { "$_ IN $in" }) -join ' OR '
+      $f = "$P\$($Name -replace '[\\/]', '_')-$($parts.Count).csv"
+      if (-not (Invoke-Bulk $f "SELECT $($Fields -join ', ') FROM $Obj WHERE $w")) { Write-Log "  $Name part $($parts.Count): no rows or export failed" }
+      $parts += $f
+    }
+    Merge-Csv $parts $dest $Fields
+    if ($Keys.Count -gt 1 -and (Get-Count $dest)) {
+      $rows = @(Import-Csv $dest | Sort-Object Id -Unique)
+      $rows | Export-Csv $dest -NoTypeInformation -Encoding UTF8
+    }
+    Write-Log "$Name : $(Get-Count $dest) rows ($($Ids.Count) keys via $($Keys -join '+'), $($parts.Count) queries)"
+  }
+  function Select-Invoices([string]$Obj, [string]$Field, [hashtable]$Quota, [string]$Extra = '') {
+    $file = "$P\$Obj-ids.txt"
+    if (Test-Path $file) { return @(Get-Content $file) }
+    $ids = New-Object 'System.Collections.Generic.HashSet[string]'
+    $passes = @(, @($Field, $true))
+    if ($Extra) { $passes += , @($Extra, $false) }
+    foreach ($pass in $passes) {
+      $fld = $pass[0]
+      foreach ($g in (Get-Records "SELECT $fld, COUNT(Id) n FROM $Obj GROUP BY $fld")) {
+        $v = $g.$fld
+        $n = [int]$g.n
+        $take = if ($n -lt 500) { $n } elseif (-not $pass[1]) { 0 } elseif ($Quota.ContainsKey("$v")) { $Quota["$v"] } else { 1000 }
+        if ($take -le 0) { continue }
+        $cond = if ("$v" -eq '') { "$fld = null" } else { "$fld = '" + ("$v" -replace "'", "\'") + "'" }
+        foreach ($r in (Get-Records "SELECT Id FROM $Obj WHERE $cond ORDER BY CreatedDate DESC LIMIT $take")) { [void]$ids.Add($r.Id) }
+      }
+    }
+    $list = @($ids)
+    Set-Content (Get-FullPath $file) $list -Encoding UTF8
+    Write-Log "$Obj : $($list.Count) invoices selected by status quota"
+    return $list
+  }
+
+  Write-Log '== 1. Small tables in full'
+  foreach ($o in 'BMCRF_GP_AdminConfigPageUser__c', 'BMCRF_GP_CCPP__c', 'BMCRF_GP_CodeComputation__c', 'BMCRF_GP_CSBP_Mapping__c',
+    'BMCRF_GP_Rest_URL__c', 'GP_Pending_Matrix__c', 'BMCRF_ROSPBU_AdminConfigPageUser__c', 'BMCRF_ROS_CUIT__c',
+    'ROSPBU_FlowTurnOn__c', 'SJO_FlowTurnOn__c') { Export-Where $o $o (Get-Fields $o) }
+  Export-Where 'RecordType' 'RecordType' @('Id', 'Name', 'DeveloperName', 'SobjectType', 'IsActive')
+  Export-Where 'Profile' 'Profile' @('Id', 'Name')
+  Export-Where 'UserRole' 'UserRole' @('Id', 'Name', 'DeveloperName', 'ParentRoleId')
+  Export-Where 'Group' 'Group' @('Id', 'Name', 'DeveloperName', 'Type', 'RelatedId')
+  $bad = @(Import-Csv "$D\BMCRF_GP_Rest_URL__c.csv" | Where-Object { ($_.PSObject.Properties.Value -join ' ') -match '(?i)(key=|token|sig=|password|secret)' }).Count
+  Write-Log "GP Rest URL rows that may contain a secret: $bad (must be 0 before zipping)"
+
+  Write-Log '== 2. App queues and permission sets'
+  $AppObjs = @('BMCRF_GP_Invoice__c', 'BMCRF_GP_CCPP__c', 'BMCRF_GP_PONumber__c', 'BMCRF_GP_PO_Entry_Imputation_Table__c',
+    'BMCRF_GP_Rejected_Invoice__c', 'BMCRF_GP_CodeComputation__c', 'BMCRF_GP_CSBP_Mapping__c', 'GP_Pending_Matrix__c',
+    'BMCRF_ROS_CUIT__c', 'ROSPBU_Invoice__c', 'ROSPBU_Code_Table__c', 'ROSPBU_Configuration_Data__c', 'ROSPBU_CUIT__c',
+    'SJO_Invoice__c', 'SJO_Code_Table__c', 'SJO_Configuration_Data__c', 'SJO_CUIT__c', 'SJO_Invoice_Custom_History__c')
+  $objList = "('" + ($AppObjs -join "','") + "')"
+  Export-Where 'QueueSobject' 'QueueSobject' @('Id', 'QueueId', 'SobjectType') "SobjectType IN $objList"
+  Export-ByIds 'GroupMember' 'GroupMember' @('Id', 'GroupId', 'UserOrGroupId') @('GroupId') (Get-Col 'QueueSobject' 'QueueId')
+  $psIds = @(Get-Records "SELECT ParentId, Parent.Name FROM ObjectPermissions WHERE PermissionsRead = true AND Parent.IsOwnedByProfile = false AND SobjectType IN $objList" |
+      Where-Object { $_.Parent.Name -match '(?i)(GP|SJO|ROSPBU|BMCRF)' } | ForEach-Object { $_.ParentId } | Sort-Object -Unique)
+  Export-ByIds 'PermissionSet' 'PermissionSet' @('Id', 'Name', 'Label', 'IsOwnedByProfile') @('Id') $psIds
+  Export-ByIds 'PermissionSetAssignment' 'PermissionSetAssignment' @('Id', 'PermissionSetId', 'AssigneeId', 'PermissionSetGroupId') @('PermissionSetId') $psIds
+
+  Write-Log '== 3. Config tables and logs'
+  $LogTypes = @('Integration Exception', 'Email Service Data')
+  foreach ($o in 'SJO_Configuration_Data__c', 'ROSPBU_Configuration_Data__c') {
+    $f = Get-Fields $o
+    Export-Where "parts\$o-config" $o $f ("RecordTypeId = null OR RecordType.Name NOT IN ('" + ($LogTypes -join "','") + "')")
+    foreach ($rt in $LogTypes) {
+      $ids = @(Get-Records "SELECT Id FROM $o WHERE RecordType.Name = '$rt' ORDER BY CreatedDate DESC LIMIT 10000" | ForEach-Object { $_.Id })
+      Export-ByIds "parts\$o-log-$($rt -replace ' ', '')" $o $f @('Id') $ids
+    }
+  }
+  $ids = @(Get-Records 'SELECT Id FROM BMCRF_GP_Rejected_Invoice__c ORDER BY CreatedDate DESC LIMIT 1000' | ForEach-Object { $_.Id })
+  Export-ByIds 'BMCRF_GP_Rejected_Invoice__c' 'BMCRF_GP_Rejected_Invoice__c' (Get-Fields 'BMCRF_GP_Rejected_Invoice__c') @('Id') $ids
+
+  Write-Log '== 4. Invoices'
+  $Inv = [ordered]@{
+    'BMCRF_GP_Invoice__c' = @{ Field = 'BMCRF_Status__c'; Extra = 'BMCRF_GP_Stage__c'
+      Quota = @{ 'Processed' = 1500; 'VIP Control' = 1500; 'Payed' = 1200; 'Rejected' = 1500; 'Converted' = 1925 } }
+    'SJO_Invoice__c'      = @{ Field = 'SJO_Estado__c'; Extra = ''
+      Quota = @{ 'Indexing' = 2000; 'Pending Coding' = 1500; 'Pending VIP' = 1500; 'Indexing BU' = 1500; 'Rejected' = 1500; 'Completed' = 2232 } }
+    'ROSPBU_Invoice__c'   = @{ Field = 'ROSPBU_Estado__c'; Extra = ''
+      Quota = @{ 'Indexing' = 2500; 'Rejected' = 2500; 'Completed' = 3990 } }
+  }
+  $AttPick = @{
+    'BMCRF_GP_Invoice__c' = "SELECT Id, ParentId FROM Attachment WHERE Parent.Type = 'BMCRF_GP_Invoice__c'"
+    'SJO_Invoice__c'      = "SELECT Id, ParentId FROM Attachment WHERE Parent.Type = 'SJO_Invoice__c'"
+    'ROSPBU_Invoice__c'   = "SELECT Id, ParentId FROM Attachment WHERE Parent.Type = 'ROSPBU_Invoice__c' ORDER BY CreatedDate DESC LIMIT 200"
+  }
+  $Download = New-Object 'System.Collections.Generic.HashSet[string]'
+  foreach ($o in $Inv.Keys) {
+    $c = $Inv[$o]
+    $ids = @(Select-Invoices $o $c.Field $c.Quota $c.Extra)
+    $att = @(Get-Records $AttPick[$o])
+    foreach ($a in $att) { [void]$Download.Add($a.Id) }
+    $ids += @($att | ForEach-Object { $_.ParentId })
+    if ($o -eq 'BMCRF_GP_Invoice__c') { $ids += Get-RefValues 'BMCRF_GP_CCPP__c' 'BMCRF_GP_Invoice__c' }
+    $f = Get-Fields $o
+    Export-ByIds "parts\$o-main" $o $f @('Id') $ids
+    $have = @{}; foreach ($x in (Get-Col "parts\$o-main" 'Id')) { $have[$x] = 1 }
+    $selfCols = Get-RefFields $o $o
+    $parents = @()
+    if ($selfCols.Count -and (Test-Path "$D\parts\$o-main.csv")) {
+      $parents = @(Import-Csv "$D\parts\$o-main.csv" | ForEach-Object { $r = $_; foreach ($s in $selfCols) { $r.$s } } |
+          Where-Object { $_ -and -not $have.ContainsKey($_) } | Sort-Object -Unique)
+    }
+    $partsList = @("$D\parts\$o-main.csv")
+    if ($parents.Count) { Export-ByIds "parts\$o-parents" $o $f @('Id') $parents; $partsList += "$D\parts\$o-parents.csv" }
+    if (-not (Test-Path "$D\$o.csv")) { Merge-Csv $partsList "$D\$o.csv" $f; Write-Log "$o : $(Get-Count "$D\$o.csv") rows (incl. $($parents.Count) parent invoices)" }
+  }
+  $Download | Set-Content (Get-FullPath "$P\download-ids.txt") -Encoding UTF8
+
+  Write-Log '== 5. Linked rows'
+  foreach ($c in @(
+      @('BMCRF_GP_PONumber__c', 'BMCRF_GP_Invoice__c'),
+      @('BMCRF_GP_PO_Entry_Imputation_Table__c', 'BMCRF_GP_Invoice__c'),
+      @('SJO_Code_Table__c', 'SJO_Invoice__c'),
+      @('ROSPBU_Code_Table__c', 'ROSPBU_Invoice__c'))) {
+    Export-ByIds $c[0] $c[0] (Get-Fields $c[0]) (Get-RefFields $c[0] $c[1]) (Get-Col $c[1] 'Id')
+  }
+  $sj = @(Get-Col 'SJO_Invoice__c' 'Id')
+  $both = @($sj) + @($sj | ForEach-Object { $_.Substring(0, [math]::Min(15, $_.Length)) })
+  Export-ByIds 'SJO_Invoice_Custom_History__c' 'SJO_Invoice_Custom_History__c' `
+  (Get-Fields 'SJO_Invoice_Custom_History__c' @('SJO_Edited_By__c', 'SJO_Invoice_Owner_Name__c')) @('SJO_Invoice_ID__c') $both ([int]($Chunk / 2))
+  foreach ($o in 'SJO_Configuration_Data__c', 'ROSPBU_Configuration_Data__c') {
+    if (Test-Path "$D\$o.csv") { continue }
+    $f = Get-Fields $o
+    $parts = @(Get-ChildItem "$D\parts" -Filter "$o-*.csv" | Where-Object { $_.Name -notmatch '-\d+\.csv$' } | ForEach-Object { "$D\parts\$($_.Name)" })
+    $have = @{}; foreach ($pf in $parts) { foreach ($x in @(Import-Csv $pf | ForEach-Object { $_.Id })) { $have[$x] = 1 } }
+    $invObj = if ($o -like 'SJO*') { 'SJO_Invoice__c' } else { 'ROSPBU_Invoice__c' }
+    $refs = @(Get-RefValues $invObj $o | Where-Object { -not $have.ContainsKey($_) })
+    if ($refs.Count) { Export-ByIds "parts\$o-ref" $o $f @('Id') $refs; $parts += "$D\parts\$o-ref.csv" }
+    Merge-Csv $parts "$D\$o.csv" $f
+    Write-Log "$o : $(Get-Count "$D\$o.csv") rows (config + capped logs + $($refs.Count) referenced)"
+  }
+  $sup = @(Get-RefValues 'SJO_Invoice__c' 'SJO_CUIT__c') + @(Get-RefValues 'SJO_Configuration_Data__c' 'SJO_CUIT__c')
+  Export-ByIds 'SJO_CUIT__c' 'SJO_CUIT__c' (Get-Fields 'SJO_CUIT__c') @('Id') $sup
+  Export-ByIds 'ROSPBU_CUIT__c' 'ROSPBU_CUIT__c' (Get-Fields 'ROSPBU_CUIT__c') @('Id') (Get-RefValues 'ROSPBU_Invoice__c' 'ROSPBU_CUIT__c')
+  $allInv = @(Get-Col 'BMCRF_GP_Invoice__c' 'Id') + @(Get-Col 'SJO_Invoice__c' 'Id') + @(Get-Col 'ROSPBU_Invoice__c' 'Id')
+  Export-ByIds 'Attachment' 'Attachment' @('Id', 'ParentId', 'Name', 'ContentType', 'BodyLength', 'CreatedDate') @('ParentId') $allInv
+  $dl = @{}; foreach ($x in @(Get-Content (Get-FullPath "$P\download-ids.txt"))) { $dl[$x] = 1 }
+  @(Import-Csv "$D\Attachment.csv" | Where-Object { $dl.ContainsKey($_.Id) } | Select-Object Id, ParentId, ContentType, BodyLength) |
+    Export-Csv "$D\attachments-to-download.csv" -NoTypeInformation -Encoding UTF8
+  Write-Log "Attachments to download (script 20b): $(Get-Count "$D\attachments-to-download.csv") of $($dl.Count) chosen"
+
+  Write-Log '== 6. Users'
+  $users = New-Object 'System.Collections.Generic.HashSet[string]'
+  foreach ($file in Get-ChildItem $D -Filter *.csv) {
+    if ($file.Name -in 'User.csv', 'row-counts.csv', 'lookup-check.csv', 'attachments-to-download.csv') { continue }
+    foreach ($r in (Import-Csv $file.FullName)) {
+      foreach ($v in $r.PSObject.Properties.Value) { if ("$v" -match '^005[0-9A-Za-z]{12}([0-9A-Za-z]{3})?$') { [void]$users.Add("$v") } }
+    }
+  }
+  Export-ByIds 'User' 'User' @('Id', 'Name', 'Email', 'FederationIdentifier', 'Username', 'IsActive', 'ProfileId', 'UserRoleId', 'LanguageLocaleKey') @('Id') @($users)
+
+  Write-Log '== 7. Lookup check and row counts'
+  $skip = 'row-counts.csv', 'lookup-check.csv', 'attachments-to-download.csv'
+  $tables = @(Get-ChildItem $D -Filter *.csv | Where-Object { $_.Name -notin $skip } | ForEach-Object { $_.BaseName })
+  $idSets = @{}
+  foreach ($t in $tables) { $h = @{}; foreach ($x in (Get-Col $t 'Id')) { $h[$x] = 1 }; $idSets[$t] = $h }
+  $check = foreach ($t in $tables) {
+    $rows = @(Import-Csv "$D\$t.csv")
+    if (-not $rows.Count) { continue }
+    $cols = @($rows[0].PSObject.Properties.Name)
+    foreach ($fd in (Get-Desc $t | Where-Object { $_.type -eq 'reference' -and $_.name -in $cols })) {
+      $targets = @($fd.referenceTo)
+      $vals = @($rows | ForEach-Object { $_.($fd.name) } | Where-Object { $_ })
+      if (-not $vals.Count) { continue }
+      $known = @($targets | Where-Object { $idSets.ContainsKey($_) })
+      $missing = if ($known.Count) { @($vals | Where-Object { $v = $_; -not ($known | Where-Object { $idSets[$_].ContainsKey($v) }) }).Count } else { $vals.Count }
+      [pscustomobject]@{ Table = $t; Field = $fd.name; RefersTo = ($targets -join '|'); Values = $vals.Count; Missing = $missing
+        Note = $(if (-not $known.Count) { 'target not exported' } elseif ($missing) { 'points outside the sample' } else { 'ok' }) }
+    }
+  }
+  @($check) | Export-Csv "$D\lookup-check.csv" -NoTypeInformation -Encoding UTF8
+  $counts = foreach ($t in $tables) {
+    $inSf = ''
+    $out = sf data query --target-org $Org --query "SELECT COUNT() FROM $t" --json 2>$null | Out-String
+    try { $inSf = ($out | ConvertFrom-Json).result.totalSize } catch {}
+    [pscustomobject]@{ Table = $t; RowsInSalesforce = $inSf; RowsExported = (Get-Count "$D\$t.csv") }
+  }
+  @($counts) | Export-Csv "$D\row-counts.csv" -NoTypeInformation -Encoding UTF8
+  $mb = [math]::Round(((Get-ChildItem $D -Filter *.csv | Measure-Object Length -Sum).Sum) / 1MB, 1)
+  Write-Log "Done. Tables: $($tables.Count), size of data\*.csv: $mb MB"
+  ''
+  '== Row counts'
+  @($counts) | Format-Table -AutoSize | Out-String -Width 200
+  '== Lookups that are not ok'
+  @($check | Where-Object { $_.Note -ne 'ok' }) | Format-Table -AutoSize | Out-String -Width 200
+  '== Settings owners by id type (00D = org, 00e = profile, 005 = user)'
+  foreach ($t in 'BMCRF_GP_AdminConfigPageUser__c', 'BMCRF_ROSPBU_AdminConfigPageUser__c', 'ROSPBU_FlowTurnOn__c', 'SJO_FlowTurnOn__c') {
+    $g = @(Get-Col $t 'SetupOwnerId' | Group-Object { $_.Substring(0, 3) } | ForEach-Object { "$($_.Name): $($_.Count)" })
+    "$t  ->  $($g -join ', ')"
+  }
+}
+
+----------------------------------------
+
