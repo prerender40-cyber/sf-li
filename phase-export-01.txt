@@ -1,0 +1,42 @@
+
+$Org = 'sf-cargill15'
+$root = 'force-app\main\default\objects'
+$appPattern = '^(BMCRF_GP_|GP_|BMCRF_SJO|SJO_|BMCRF_ROSPBU|ROSPBU_|BMCRF_ROS_CUIT__c$)'
+function Get-SfCount([string]$Obj, [string]$Where = '') {
+  $q = if ($Obj -like '*__mdt') { "SELECT Id FROM $Obj" } else { "SELECT COUNT() FROM $Obj $Where" }
+  $out = sf data query --target-org $Org --query $q --json 2>$null | Out-String
+  try { $j = $out | ConvertFrom-Json } catch { return 'parse error' }
+  if ($j.status -eq 0) { return [int]$j.result.totalSize }
+  $m = "$($j.name)"; if (-not $m) { $m = 'error' }; return $m
+}
+$objs = @(Get-ChildItem $root -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match $appPattern -and $_.Name -match '__(c|mdt)$' })
+"== A. App objects in the metadata: $($objs.Count)"
+$rows = foreach ($o in $objs) {
+  $ff = @(Get-ChildItem "$($o.FullName)\fields" -Filter *.field-meta.xml -ErrorAction SilentlyContinue)
+  $refs = @(foreach ($f in $ff) {
+      $x = Get-Content $f.FullName -Raw -Encoding UTF8
+      if ($x -match '<type>(Lookup|MasterDetail)</type>' -and $x -match '<referenceTo>([^<]+)</referenceTo>') { $Matches[1] }
+    }) | Sort-Object -Unique
+  $refText = ($refs -join ', '); if ($refText.Length -gt 70) { $refText = $refText.Substring(0, 70) + '...' }
+  [pscustomobject]@{ Object = $o.Name; Fields = $ff.Count; LooksUpTo = $refText; Rows = Get-SfCount $o.Name }
+}
+$rows | Sort-Object Object | Format-Table -AutoSize | Out-String -Width 220
+'== B. Standard objects the sample needs'
+$std = [ordered]@{
+  'Queues (Group, Type = Queue)' = @('Group', "WHERE Type = 'Queue'")
+  'GroupMember'                  = @('GroupMember', '')
+  'QueueSobject'                 = @('QueueSobject', '')
+  'PermissionSetAssignment'      = @('PermissionSetAssignment', '')
+  'User (active)'                = @('User', 'WHERE IsActive = true')
+  'RecordType'                   = @('RecordType', '')
+  'ContentVersion (files)'       = @('ContentVersion', 'WHERE IsLatest = true')
+  'Attachment'                   = @('Attachment', '')
+}
+$stdRows = foreach ($k in $std.Keys) { [pscustomobject]@{ Object = $k; Fields = ''; LooksUpTo = ''; Rows = Get-SfCount $std[$k][0] $std[$k][1] } }
+$stdRows | Format-Table -AutoSize | Out-String -Width 220
+New-Item -ItemType Directory -Force csv | Out-Null
+@($rows) + @($stdRows) | Export-Csv csv\export-discovery.csv -NoTypeInformation -Encoding UTF8
+'Saved csv\export-discovery.csv'
+
+--------------------------
