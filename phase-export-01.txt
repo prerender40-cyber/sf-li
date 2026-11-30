@@ -238,3 +238,14 @@ $cdl | Group-Object { $_.LinkedEntity.Type } | ForEach-Object { [pscustomobject]
   Sort-Object Links -Descending | Format-Table -AutoSize | Out-String -Width 200
 
 ---------------------
+
+'email','reports','emailservices','remoteSiteSettings','namedCredentials' | ForEach-Object { "{0,-20} {1}" -f $_, @(Get-ChildItem "force-app\main\default\$_" -Recurse -File -ErrorAction SilentlyContinue).Count }
+
+---------------------
+
+################ Every folder should show a number above 0, except possibly remoteSiteSettings and namedCredentials. Zero there would mean the invoice apps call no outside systems that way. If email or reports shows 0, the download didn't finish. In that case, run this, and the output will show why:
+
+sf project retrieve start --manifest manifest\package-19-topup.xml --target-org sf-cargill15 --wait 30
+
+---------------------
+
