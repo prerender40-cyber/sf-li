@@ -600,3 +600,66 @@
 
 ----------------------------------------
 
+& {
+  $Org = 'sf-cargill15'
+  $D = 'data'
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  function Get-Json([string[]]$A) {
+    $out = & sf @A --target-org $Org --json 2>$null | Out-String
+    try { $j = $out | ConvertFrom-Json } catch { return $null }
+    if ($j.status -ne 0) { Write-Host "  failed: $($j.name)"; return $null }
+    return $j.result
+  }
+  function Get-Records([string]$Q) { $r = Get-Json @('data', 'query', '--query', $Q); if ($r) { @($r.records) } else { @() } }
+  function Get-Total([string]$Q) { $r = Get-Json @('data', 'query', '--query', $Q); if ($r) { $r.totalSize } else { '?' } }
+  function Get-Shape([string]$v) { if (-not $v) { return '(empty)' }; "len $($v.Length): " + ($v -creplace '[0-9]', '9' -creplace '[a-z]', 'a' -creplace '[A-Z]', 'A') }
+
+  foreach ($c in @(
+      @('SJO_Invoice_Custom_History__c', 'SJO_Invoice__c'),
+      @('BMCRF_GP_PO_Entry_Imputation_Table__c', 'BMCRF_GP_Invoice__c'))) {
+    $obj = $c[0]; $inv = $c[1]
+    ''
+    "==================== $obj"
+    $desc = Get-Json @('sobject', 'describe', '--sobject', $obj)
+    $fields = @($desc.fields | Where-Object { ($_.type -eq 'reference' -and $_.name -notmatch '^(OwnerId|CreatedById|LastModifiedById)$') -or
+        ($_.name -match '(?i)invoice|factura' -and $_.type -notin 'textarea', 'address', 'location', 'base64') })
+    '-- Link-like fields'
+    $fields | ForEach-Object { [pscustomobject]@{ Field = $_.name; Type = $_.type; RefersTo = (@($_.referenceTo) -join '|')
+        FilledRows = (Get-Total "SELECT COUNT() FROM $obj WHERE $($_.name) != null") } } | Format-Table -AutoSize | Out-String -Width 200
+
+    $r = @(Get-Records "SELECT MIN(CreatedDate) a, MAX(CreatedDate) b, COUNT(Id) n FROM $obj")
+    if ($r.Count) { "Rows: $($r[0].n), created from $($r[0].a) to $($r[0].b)" }
+    $rows = @(Import-Csv "$D\$inv.csv")
+    $dates = @($rows | ForEach-Object { $_.CreatedDate } | Where-Object { $_ } | Sort-Object)
+    if ($dates.Count) { "Our $inv sample: $($rows.Count) rows, created from $($dates[0]) to $($dates[-1])" }
+
+    $id18 = New-Object 'System.Collections.Generic.HashSet[string]'
+    $id15 = New-Object 'System.Collections.Generic.HashSet[string]'
+    $names = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($x in $rows) {
+      if ($x.Id) { [void]$id18.Add($x.Id); [void]$id15.Add($x.Id.Substring(0, 15)) }
+      if ($x.Name) { [void]$names.Add($x.Name) }
+    }
+    if (-not $fields.Count) { 'No link-like fields found.'; continue }
+    $recent = @(Get-Records "SELECT Id, $(($fields | ForEach-Object { $_.name }) -join ', '), CreatedDate FROM $obj ORDER BY CreatedDate DESC LIMIT 2000")
+    "-- Newest $($recent.Count) rows: value shapes and matches with our sample"
+    foreach ($f in $fields) {
+      $vals = @($recent | ForEach-Object { "$($_.($f.name))" } | Where-Object { $_ })
+      $shapes = @($vals | Group-Object { Get-Shape $_ } | Sort-Object Count -Descending | Select-Object -First 3 | ForEach-Object { "$($_.Name)  x$($_.Count)" })
+      $m18 = @($vals | Where-Object { $id18.Contains($_) }).Count
+      $m15 = @($vals | Where-Object { $_.Length -ge 15 -and $id15.Contains($_.Substring(0, 15)) }).Count
+      $mN = @($vals | Where-Object { $names.Contains($_) }).Count
+      "  $($f.name): filled $($vals.Count); match Id18 $m18, Id15 $m15, Name $mN"
+      $shapes | ForEach-Object { "      $_" }
+    }
+  }
+
+  ''
+  '==================== Tools for script 20b (PDF download)'
+  "sf version: $((sf --version 2>$null | Out-String).Trim())"
+  $h = sf api request rest --help 2>$null | Out-String
+  "sf api request rest available: $([bool]($h -match 'USAGE|FLAGS'))"
+}
+
+---------------------------
+
