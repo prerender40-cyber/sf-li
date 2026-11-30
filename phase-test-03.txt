@@ -38,3 +38,24 @@ $lay | ForEach-Object {
 
 -----------------------
 
+########## Test the SJO complete fields access
+
+$Org = 'sf-cargill15'
+'== A. Readable custom fields (the API describe only returns fields this user may read)'
+foreach ($o in 'SJO_Invoice__c', 'SJO_Configuration_Data__c') {
+  $meta = @(Get-ChildItem "force-app\main\default\objects\$o\fields" -Filter *.field-meta.xml -ErrorAction SilentlyContinue).Count
+  $out = sf sobject describe --sobject $o --target-org $Org --json 2>$null | Out-String
+  try { $d = $out | ConvertFrom-Json } catch { "{0}: parse error" -f $o; continue }
+  if ($d.status -ne 0) { "{0}: {1}" -f $o, $d.name; continue }
+  $readable = @($d.result.fields | Where-Object { $_.custom }).Count
+  "{0,-28} readable custom fields: {1} of {2} in the metadata" -f $o, $readable, $meta
+}
+''
+'== B. The query that failed before (INVALID_FIELD): SJO invoices by status'
+sf data query --target-org $Org --query "SELECT SJO_Estado__c, COUNT(Id) n FROM SJO_Invoice__c GROUP BY SJO_Estado__c"
+''
+'== C. SJO invoices by invoice type'
+sf data query --target-org $Org --query "SELECT SJO_Tipo_de_registro__c, COUNT(Id) n FROM SJO_Invoice__c GROUP BY SJO_Tipo_de_registro__c"
+
+------------------------
+
