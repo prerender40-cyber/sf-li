@@ -663,3 +663,68 @@
 
 ---------------------------
 
+& {
+  $Org = 'sf-cargill15'
+  $D = 'data'
+  $P = 'data\parts'
+  $Take = 500
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  $utf8 = New-Object Text.UTF8Encoding $false
+  function Get-Records([string]$Q) {
+    $qf = Join-Path (Get-Location).Path "$P\query.soql"
+    [IO.File]::WriteAllText($qf, $Q, $utf8)
+    $out = sf data query --file $qf --target-org $Org --json 2>$null | Out-String
+    try { $j = $out | ConvertFrom-Json } catch { Write-Host '  query: parse error'; return @() }
+    if ($j.status -ne 0) { Write-Host "  query failed: $($j.name)"; return @() }
+    return @($j.result.records)
+  }
+
+  foreach ($c in @(
+      @('BMCRF_GP_Invoice__c', 'BMCRF_GP_PO_Entry_Imputation_Table__c', 'BMCRF_Linked_Invoice__c'),
+      @('SJO_Invoice__c', 'SJO_Invoice_Custom_History__c', 'SJO_Invoice_ID__c'))) {
+    $inv = $c[0]; $child = $c[1]; $fld = $c[2]
+    ''
+    "== $inv via $child"
+    $rows = @(Get-Records "SELECT $fld FROM $child WHERE $fld != null ORDER BY CreatedDate DESC LIMIT 10000")
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $cand = New-Object 'System.Collections.Generic.List[string]'
+    $perInv = @{}
+    foreach ($r in $rows) {
+      $v = "$($r.$fld)"
+      if ($v.Length -ne 18) { continue }
+      $perInv[$v] = 1 + [int]$perInv[$v]
+      if ($seen.Add($v)) { $cand.Add($v) }
+    }
+    "Newest $($rows.Count) $child rows point to $($cand.Count) invoices"
+
+    $found = New-Object 'System.Collections.Generic.List[string]'
+    for ($i = 0; $i -lt $cand.Count -and $found.Count -lt $Take; $i += 500) {
+      $chunk = @($cand[$i..([math]::Min($i + 500, $cand.Count) - 1)])
+      $ok = @{}; foreach ($x in (Get-Records "SELECT Id FROM $inv WHERE Id IN ('$($chunk -join "','")')")) { $ok["$($x.Id)"] = 1 }
+      foreach ($x in $chunk) { if ($ok.ContainsKey($x) -and $found.Count -lt $Take) { $found.Add($x) } }
+    }
+    $linked = 0; foreach ($x in $found) { $linked += [int]$perInv[$x] }
+    "Still in Salesforce: $($found.Count) taken (they have at least $linked $child rows among those fetched)"
+
+    $file = Join-Path (Get-Location).Path "$P\$inv-ids.txt"
+    if (-not (Test-Path $file)) { "  $inv-ids.txt not found: run script 20 first"; continue }
+    $have = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($x in (Get-Content $file)) { [void]$have.Add($x) }
+    $new = @($found | Where-Object { $have.Add($_) })
+    if ($new.Count) { Add-Content $file $new -Encoding UTF8 }
+    "Added to the saved selection: $($new.Count) (selection now $($have.Count))"
+  }
+
+  ''
+  '== Removing outputs that depend on the invoices'
+  $t = 'BMCRF_GP_Invoice__c', 'SJO_Invoice__c', 'ROSPBU_Invoice__c', 'BMCRF_GP_PONumber__c', 'BMCRF_GP_PO_Entry_Imputation_Table__c',
+  'SJO_Code_Table__c', 'ROSPBU_Code_Table__c', 'SJO_Invoice_Custom_History__c', 'SJO_Configuration_Data__c', 'ROSPBU_Configuration_Data__c',
+  'SJO_CUIT__c', 'ROSPBU_CUIT__c', 'Attachment', 'User', 'attachments-to-download', 'lookup-check', 'row-counts'
+  foreach ($n in $t) { Remove-Item "$D\$n.csv" -ErrorAction SilentlyContinue }
+  Remove-Item "$P\*-main.csv", "$P\*-parents.csv", "$P\*-ref.csv" -ErrorAction SilentlyContinue
+  "Files left in data: $(@(Get-ChildItem $D -Filter *.csv).Count) (expected 19). Saved selections kept: $(@(Get-ChildItem $P -Filter *-ids.txt).Count) (expected 3)"
+  'Now paste script 20 again.'
+}
+
+------------------------------
+
