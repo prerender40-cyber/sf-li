@@ -104,3 +104,66 @@ foreach ($q in @(
 
 ------------------------
 
+$Org = 'sf-cargill15'
+$root = 'force-app\main\default\objects'
+function Get-SfRows([string]$Q) {
+  $out = sf data query --target-org $Org --query $Q --json 2>$null | Out-String
+  try { $j = $out | ConvertFrom-Json } catch { Write-Host '  parse error'; return @() }
+  if ($j.status -ne 0) { Write-Host "  $($j.name)"; return @() }
+  return @($j.result.records)
+}
+function Show-Group($Rows, [string]$Key) {
+  @($Rows | ForEach-Object { [pscustomobject]@{ Value = $(if ($_.$Key) { $_.$Key } else { '(empty)' }); Rows = [int]$_.n } }) |
+    Sort-Object Rows -Descending | Format-Table -AutoSize | Out-String -Width 200
+}
+'== A. Invoices per status'
+foreach ($p in @(
+    @('BMCRF_GP_Invoice__c', 'BMCRF_Status__c'),
+    @('BMCRF_GP_Invoice__c', 'BMCRF_GP_Stage__c'),
+    @('ROSPBU_Invoice__c', 'ROSPBU_Estado__c'))) {
+  "-- $($p[0]) by $($p[1])"
+  Show-Group (Get-SfRows "SELECT $($p[1]), COUNT(Id) n FROM $($p[0]) GROUP BY $($p[1])") $p[1]
+}
+'== B1. Attachments per parent object (count, total MB, PDFs)'
+$att = Get-SfRows 'SELECT Parent.Type, BodyLength, ContentType FROM Attachment'
+$att | Group-Object { $_.Parent.Type } | ForEach-Object {
+  [pscustomobject]@{
+    Parent = $(if ($_.Name) { $_.Name } else { '(unknown)' }); Files = $_.Count
+    MB     = [math]::Round((($_.Group | Measure-Object BodyLength -Sum).Sum) / 1MB, 1)
+    PDFs   = @($_.Group | Where-Object { $_.ContentType -like '*pdf*' }).Count
+  } } | Sort-Object Files -Descending | Format-Table -AutoSize | Out-String -Width 200
+'== B2. Files (ContentVersion, latest) per first-published object'
+$cv = Get-SfRows 'SELECT FirstPublishLocation.Type, ContentSize, FileExtension FROM ContentVersion WHERE IsLatest = true'
+$cv | Group-Object { $_.FirstPublishLocation.Type } | ForEach-Object {
+  [pscustomobject]@{
+    Parent = $(if ($_.Name) { $_.Name } else { '(unknown)' }); Files = $_.Count
+    MB     = [math]::Round((($_.Group | Measure-Object ContentSize -Sum).Sum) / 1MB, 1)
+    PDFs   = @($_.Group | Where-Object { $_.FileExtension -eq 'pdf' }).Count
+  } } | Sort-Object Files -Descending | Format-Table -AutoSize | Out-String -Width 200
+'== C. Fields of the child tables without a lookup (local metadata only)'
+foreach ($o in 'SJO_Invoice_Custom_History__c', 'BMCRF_GP_Rejected_Invoice__c', 'SJO_Code_Table__c',
+               'ROSPBU_Code_Table__c', 'BMCRF_GP_Rest_URL__c') {
+  "-- $o"
+  @(Get-ChildItem "$root\$o\fields" -Filter *.field-meta.xml -ErrorAction SilentlyContinue | ForEach-Object {
+      $x = Get-Content $_.FullName -Raw -Encoding UTF8
+      $t = if ($x -match '<type>([^<]+)</type>') { $Matches[1] } else { '(formula/other)' }
+      $r = if ($x -match '<referenceTo>([^<]+)</referenceTo>') { $Matches[1] } else { '' }
+      [pscustomobject]@{ Field = $_.Name -replace '\.field-meta\.xml$', ''; Type = $t; RefersTo = $r }
+    }) | Format-Table -AutoSize | Out-String -Width 200
+}
+'== D. App users and memberships'
+$ps = "(PermissionSet.Name LIKE '%SJO%' OR PermissionSet.Name LIKE '%ROSPBU%' OR PermissionSet.Name LIKE '%GP%')"
+$qu = "(Group.DeveloperName LIKE '%SJO%' OR Group.DeveloperName LIKE '%ROSPBU%' OR Group.DeveloperName LIKE '%GP%')"
+foreach ($q in @(
+    @('App permission-set assignments', "SELECT COUNT(Id) n FROM PermissionSetAssignment WHERE $ps"),
+    @('  distinct users', "SELECT COUNT_DISTINCT(AssigneeId) n FROM PermissionSetAssignment WHERE $ps"),
+    @('  active users', "SELECT COUNT_DISTINCT(AssigneeId) n FROM PermissionSetAssignment WHERE $ps AND Assignee.IsActive = true"),
+    @('App queues', "SELECT COUNT(Id) n FROM Group WHERE Type = 'Queue' AND $($qu -replace 'Group\.', '')"),
+    @('App queue members', "SELECT COUNT(Id) n FROM GroupMember WHERE Group.Type = 'Queue' AND $qu"),
+    @('  distinct members', "SELECT COUNT_DISTINCT(UserOrGroupId) n FROM GroupMember WHERE Group.Type = 'Queue' AND $qu"))) {
+  $r = @(Get-SfRows $q[1])
+  '{0,-32} {1}' -f $q[0], $(if ($r.Count) { $r[0].n } else { '-' })
+}
+
+------------------------
+
