@@ -62,3 +62,7 @@
 
 ----------------------------
 
+'C:\Program Files (x86)\7-Zip\7z.exe', 'C:\Program Files\WinRAR\WinRAR.exe', 'C:\Program Files (x86)\WinRAR\WinRAR.exe', 'C:\Program Files\PeaZip\peazip.exe' | ForEach-Object { "$_ -> $(Test-Path $_)" }; "7z on PATH -> $([bool](Get-Command 7z -ErrorAction SilentlyContinue))"
+
+---------------------------
+
