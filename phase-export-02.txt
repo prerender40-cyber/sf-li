@@ -1028,3 +1028,63 @@
 }
 
 ----------------------------
+
+& {
+  $Org = 'sf-cargill15'
+  $D = 'data'
+  $Out = 'files'
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  $ver = '60.0'
+  try { $v = (Get-Content sfdx-project.json -Raw -ErrorAction Stop | ConvertFrom-Json).sourceApiVersion; if ($v) { $ver = $v } } catch {}
+  $root = (Get-Location).Path
+  $list = @(Import-Csv "$D\attachments-to-download.csv")
+  "Files to download: $($list.Count), API version $ver"
+
+  $app = @{}
+  foreach ($a in @(@('BMCRF_GP_Invoice__c', 'GP'), @('SJO_Invoice__c', 'SJO'), @('ROSPBU_Invoice__c', 'ROSPBU'))) {
+    foreach ($r in (Import-Csv "$D\$($a[0]).csv")) { $app[$r.Id] = $a[1] }
+  }
+
+  $result = New-Object 'System.Collections.Generic.List[object]'
+  $n = 0
+  foreach ($r in $list) {
+    $n++
+    $a = if ($app.ContainsKey($r.ParentId)) { $app[$r.ParentId] } else { 'OTHER' }
+    $dir = Join-Path $root "$Out\$a"
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $rel = "$Out\$a\$($r.Id).pdf"
+    $path = Join-Path $root $rel
+    $expected = [long]$r.BodyLength
+    $status = ''
+    if (-not ((Test-Path $path) -and (Get-Item $path).Length -eq $expected)) {
+      if (Test-Path $path) { Remove-Item $path }
+      sf api request rest "services/data/v$ver/sobjects/Attachment/$($r.Id)/Body" --stream-to-file $path --target-org $Org 2>$null | Out-Null
+    }
+    $bytes = 0; $hash = ''
+    if (Test-Path $path) {
+      $bytes = (Get-Item $path).Length
+      $head = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($path), 0, [math]::Min(5, $bytes))
+      if ($head -eq '%PDF-') {
+        $status = if ($bytes -eq $expected) { 'ok' } else { 'size differs' }
+        $hash = (Get-FileHash $path -Algorithm SHA256).Hash
+      } else {
+        $code = ''
+        try { $code = @(Get-Content $path -Raw | ConvertFrom-Json)[0].errorCode } catch {}
+        $status = if ($code) { "error: $code" } else { 'not a PDF' }
+        if ($bytes -lt 100KB) { Remove-Item $path; $bytes = 0 }
+      }
+    } else { $status = 'not downloaded' }
+    $result.Add([pscustomobject]@{ Id = $r.Id; ParentId = $r.ParentId; App = $a; File = $rel; ExpectedBytes = $expected; Bytes = $bytes; Sha256 = $hash; Status = $status })
+    if ($n -eq 1 -and $status -ne 'ok') { "First file failed ($status). Stopping, nothing else downloaded."; break }
+    if ($n % 25 -eq 0) { "  $n of $($list.Count)" }
+  }
+  $result | Export-Csv "$Out\files-manifest.csv" -NoTypeInformation -Encoding UTF8
+  ''
+  '== Result by app'
+  $result | Group-Object App, Status | ForEach-Object { [pscustomobject]@{ AppAndStatus = $_.Name; Files = $_.Count
+      MB = [math]::Round((($_.Group | Measure-Object Bytes -Sum).Sum) / 1MB, 1) } } | Format-Table -AutoSize | Out-String -Width 200
+  "Total on disk: $([math]::Round(((Get-ChildItem $Out -Recurse -Filter *.pdf | Measure-Object Length -Sum).Sum) / 1MB, 1)) MB"
+}
+
+----------------------------
+
