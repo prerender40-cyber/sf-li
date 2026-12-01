@@ -1,0 +1,60 @@
+& {
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+  $root = (Get-Location).Path
+  $name = "sf-export-bundle-$(Get-Date -Format yyyy-MM-dd)"
+  $zip = Join-Path (Split-Path $root -Parent) "$name.zip"
+  $sum = Join-Path (Split-Path $root -Parent) "$name.sha256.txt"
+
+  $files = New-Object 'System.Collections.Generic.List[object]'
+  foreach ($d in 'force-app', 'manifest', 'csv', 'data', 'files') {
+    if (-not (Test-Path (Join-Path $root $d))) { "  folder not found, skipped: $d"; continue }
+    foreach ($f in (Get-ChildItem (Join-Path $root $d) -Recurse -File)) {
+      $rel = $f.FullName.Substring($root.Length + 1)
+      if ($rel -like 'data\parts\*') { continue }
+      $files.Add($f)
+    }
+  }
+  if (Test-Path (Join-Path $root 'sfdx-project.json')) { $files.Add((Get-Item (Join-Path $root 'sfdx-project.json'))) }
+  "Files to pack: $($files.Count), $([math]::Round((($files | Measure-Object Length -Sum).Sum) / 1MB, 1)) MB"
+
+  '== By folder'
+  $files | Group-Object { $_.FullName.Substring($root.Length + 1).Split('\')[0] } | ForEach-Object {
+    [pscustomobject]@{ Folder = $_.Name; Files = $_.Count; MB = [math]::Round((($_.Group | Measure-Object Length -Sum).Sum) / 1MB, 1) } } |
+    Format-Table -AutoSize | Out-String -Width 200
+
+  'Hashing files...'
+  $contents = foreach ($f in $files) {
+    [pscustomobject]@{ File = $f.FullName.Substring($root.Length + 1).Replace('\', '/'); Bytes = $f.Length
+      Sha256 = (Get-FileHash $f.FullName -Algorithm SHA256).Hash }
+  }
+  $list = Join-Path $env:TEMP 'bundle-contents.csv'
+  $contents | Export-Csv $list -NoTypeInformation -Encoding UTF8
+
+  'Zipping...'
+  if (Test-Path $zip) { Remove-Item $zip }
+  $z = [IO.Compression.ZipFile]::Open($zip, 'Create')
+  try {
+    $i = 0
+    foreach ($f in $files) {
+      $i++
+      $entry = $f.FullName.Substring($root.Length + 1).Replace('\', '/')
+      $level = if ($f.Extension -eq '.pdf') { 'Fastest' } else { 'Optimal' }
+      [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $f.FullName, $entry, $level)
+      if ($i % 200 -eq 0) { "  $i of $($files.Count)" }
+    }
+    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, $list, 'bundle-contents.csv', 'Optimal')
+  } finally { $z.Dispose() }
+  Remove-Item $list
+
+  $z = [IO.Compression.ZipFile]::OpenRead($zip)
+  try { $inZip = $z.Entries.Count } finally { $z.Dispose() }
+  $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+  "$hash  $name.zip" | Set-Content $sum -Encoding ASCII
+  ''
+  "Zip: $zip"
+  "Size: $([math]::Round((Get-Item $zip).Length / 1MB, 1)) MB"
+  "Entries: $inZip (expected $($files.Count + 1)) -> $(if ($inZip -eq $files.Count + 1) { 'ok' } else { 'MISMATCH' })"
+  "SHA-256: $hash"
+  "Checksum saved to: $sum"
+}
