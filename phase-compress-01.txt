@@ -1,3 +1,4 @@
+
 & {
   [Console]::OutputEncoding = [Text.Encoding]::UTF8
   Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
@@ -58,3 +59,6 @@
   "SHA-256: $hash"
   "Checksum saved to: $sum"
 }
+
+----------------------------
+
