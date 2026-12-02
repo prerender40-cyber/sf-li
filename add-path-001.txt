@@ -1,0 +1,16 @@
+& { 'C:\Program Files\sf\bin','C:\Program Files\Salesforce CLI\bin',"$env:LOCALAPPDATA\sf\client\bin","$env:APPDATA\npm" | ForEach-Object { if (Test-Path (Join-Path $_ 'sf.cmd')) { "FOUND: $_" } else { "no:    $_" } } }
+
+--------------
+
+############ If above fails run below else run script after that
+
+& { Get-ChildItem 'C:\Program Files','C:\Program Files (x86)' -Filter sf.cmd -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty DirectoryName }
+
+--------------
+
+& { $env:Path += ';C:\Program Files\sf\bin'; sf --version }
+
+-----------------------
+
+& { $dir = 'C:\Program Files\sf\bin'; $p = [Environment]::GetEnvironmentVariable('Path','User'); if (($p -split ';') -notcontains $dir) { [Environment]::SetEnvironmentVariable('Path', ($p.TrimEnd(';') + ';' + $dir), 'User'); 'Added. Open a new PowerShell window.' } else { 'Already in PATH.' } }
+
