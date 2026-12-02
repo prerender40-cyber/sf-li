@@ -1,0 +1,12 @@
+
+$hostname = "github.com"
+$tcp = New-Object System.Net.Sockets.TcpClient($hostname, 443)
+$ssl = New-Object System.Net.Security.SslStream($tcp.GetStream(), $false, ([System.Net.Security.RemoteCertificateValidationCallback]{ $true }))
+$ssl.AuthenticateAsClient($hostname)
+$cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]$ssl.RemoteCertificate
+"Subject: $($cert.Subject)"
+"Issuer : $($cert.Issuer)"
+$ssl.Close(); $tcp.Close()
+
+-----------------
+
