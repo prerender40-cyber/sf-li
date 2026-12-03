@@ -60,8 +60,6 @@
 -------------------
 ----------------------------------------------------------------------------------------------------------
 
-################ Service Role Key Route
-
 # Script 24 (VDI): upload the encrypted bundle to a PRIVATE Supabase Storage bucket in 20 MB parts.
 # - Checks the .enc SHA-256 against the encryption run before uploading anything.
 # - Needs the LEGACY service_role key (Storage rejects sb_secret_ keys on this project). Only its secret
@@ -215,5 +213,6 @@
     $key = $null; $auth = $null; $up = $null
   }
 }
+
 ----------------------
 
