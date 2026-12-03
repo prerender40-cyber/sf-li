@@ -64,7 +64,8 @@
 
 # Script 24 (VDI): upload the encrypted bundle to a PRIVATE Supabase Storage bucket in 20 MB parts.
 # - Checks the .enc SHA-256 against the encryption run before uploading anything.
-# - The service_role key is typed at a hidden prompt; it is never printed or saved.
+# - Needs the LEGACY service_role key (Storage rejects sb_secret_ keys on this project). Only its secret
+#   last part is typed hidden; the middle part is shown so typos can be spotted. Never printed or saved.
 # - Creates bucket 'sf-transfer' (private) if missing, and stops if it is public.
 # - Uploads part-001.bin ... plus a manifest (size + SHA-256 of every part and of the whole file)
 #   and the two .sha256.txt files, then lists the bucket to confirm every part arrived with the right size.
@@ -114,10 +115,41 @@
   $total = (Get-Item $Enc).Length
   "  ok: $total bytes, $whole"
 
-  $sec = Read-Host 'Supabase service_role key (sb_secret_... ; typing is hidden)' -AsSecureString
-  $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-  try { $key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
-  # Storage requires an Authorization header; the gateway accepts the same key in both headers (sb_secret_ or legacy JWT).
+  # The legacy service_role key is a JWT: header.payload.signature. Only the signature is secret.
+  function Get-PlainText($S) {
+    $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($S)
+    try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
+  }
+  function ConvertFrom-B64Url([string]$S) {
+    $t = $S.Replace('-', '+').Replace('_', '/'); switch ($t.Length % 4) { 2 { $t += '==' } 3 { $t += '=' } }
+    [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($t)) | ConvertFrom-Json
+  }
+  function Read-ServiceKey([string]$Ref) {
+    $whole = (Get-PlainText (Read-Host 'Legacy service_role key: paste it whole, or press Enter to type it in 3 parts (hidden)' -AsSecureString)).Trim()
+    if ($whole) { $p = $whole.Split('.') }
+    else {
+      $h = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'
+      Write-Host "  Part 1 (before the first dot) is the same in every Supabase key: $h"
+      $a = (Read-Host '  Part 1: press Enter if your key starts with the value above, otherwise type part 1').Trim()
+      if ($a) { $h = $a }
+      $pl = (Read-Host '  Part 2, between the two dots (NOT secret, shown so you can check it)').Trim()
+      $sg = (Get-PlainText (Read-Host '  Part 3, after the last dot (SECRET, hidden)' -AsSecureString)).Trim()
+      $p = @($h, $pl, $sg)
+    }
+    if ($p.Count -ne 3 -or ($p | Where-Object { -not $_ })) { throw 'A legacy key has three non-empty parts separated by dots' }
+    try { $hj = ConvertFrom-B64Url $p[0] } catch { throw 'Part 1 has a typo (it does not decode)' }
+    try { $pj = ConvertFrom-B64Url $p[1] } catch { throw 'Part 2 has a typo (it does not decode). Check it character by character.' }
+    if ($hj.alg -ne 'HS256') { throw "Part 1 is not a Supabase key header (alg=$($hj.alg))" }
+    if ($pj.role -ne 'service_role') { throw "This is the '$($pj.role)' key. Use the service_role key." }
+    if ($pj.ref -ne $Ref) { throw "This key is for project '$($pj.ref)', not '$Ref'" }
+    if ($p[2].Length -ne 43) { Write-Host "  WARNING: part 3 has $($p[2].Length) characters; a Supabase signature has 43. Expect HTTP 403 if it has a typo." }
+    $exp = [DateTimeOffset]::FromUnixTimeSeconds([long]$pj.exp).UtcDateTime.ToString('yyyy-MM-dd')
+    Write-Host "  key decoded: role=service_role, project=$($pj.ref), expires $exp (the signature is checked by Supabase)"
+    return ($p -join '.')
+  }
+  try { $key = Read-ServiceKey 'vxrboxnbrpdcddkoobgm' }
+  catch { "FAILED: $($_.Exception.Message). Nothing was sent."; return }
+  # Storage on this project only accepts the legacy JWT key, sent in both headers.
   $auth = @{ Authorization = "Bearer $key"; apikey = $key }
   $up = $auth.Clone(); $up['x-upsert'] = 'true'
   $fs = $null
@@ -180,9 +212,8 @@
   catch { "FAILED: $($_.Exception.Message)" }
   finally {
     if ($fs) { $fs.Dispose() }
-    $key = $null; $auth = $null; $up = $null; $sec = $null
+    $key = $null; $auth = $null; $up = $null
   }
 }
-
 ----------------------
 
