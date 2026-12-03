@@ -58,4 +58,130 @@
 }
 
 -------------------
+----------------------------------------------------------------------------------------------------------
+
+################ Service Role Key Route
+
+# Script 24 (VDI): upload the encrypted bundle to a PRIVATE Supabase Storage bucket in 20 MB parts.
+# - Checks the .enc SHA-256 against the encryption run before uploading anything.
+# - The service_role key is typed at a hidden prompt; it is never printed or saved.
+# - Creates bucket 'sf-transfer' (private) if missing, and stops if it is public.
+# - Uploads part-001.bin ... plus a manifest (size + SHA-256 of every part and of the whole file)
+#   and the two .sha256.txt files, then lists the bucket to confirm every part arrived with the right size.
+# Uploads only the ENCRYPTED file. Nothing else in sf-work is sent.
+& {
+  $ErrorActionPreference = 'Stop'
+  Set-Location 'C:\Users\r488423\sf-work'
+  $Enc         = 'sf-export-bundle-2026-12-01.zip.enc'
+  $ExpectedEnc = '3F97B71B673EB649E855C9174B44AD9676514B54B7C5799AA5E424EC53793ADA'
+  $Extra       = @('sf-export-bundle-2026-12-01.zip.enc.sha256.txt', 'sf-export-bundle-2026-12-01.sha256.txt')
+  $Project     = 'https://vxrboxnbrpdcddkoobgm.supabase.co'
+  $Bucket      = 'sf-transfer'
+  $Prefix      = 'sf-export-bundle-2026-12-01'
+  $PartSize    = 20MB
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  $ProgressPreference = 'SilentlyContinue'   # PowerShell 5.1's progress bar makes large uploads very slow
+  $started = Get-Date
+  "Working folder: $((Get-Location).Path)"
+
+  function Get-Sha([byte[]]$B, [int]$N) {
+    $s = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($s.ComputeHash($B, 0, $N)) -replace '-', '' } finally { $s.Dispose() }
+  }
+  function Read-Full($Fs, [byte[]]$Buf) {
+    $got = 0
+    while ($got -lt $Buf.Length) { $r = $Fs.Read($Buf, $got, $Buf.Length - $got); if ($r -le 0) { break }; $got += $r }
+    return $got
+  }
+  function Get-HttpError($E) {
+    $code = if ($E.Exception.Response) { [int]$E.Exception.Response.StatusCode } else { 0 }
+    $msg = if ($E.ErrorDetails -and $E.ErrorDetails.Message) { $E.ErrorDetails.Message } else { $E.Exception.Message }
+    return "HTTP $code $msg"
+  }
+  function Send-WithRetry([scriptblock]$Call, [string]$What) {
+    for ($t = 1; $t -le 3; $t++) {
+      try { return (& $Call) }
+      catch { if ($t -eq 3) { throw "$What failed after 3 tries: $(Get-HttpError $_)" }; "  $What : try $t failed ($(Get-HttpError $_)), retrying in 10 s"; Start-Sleep 10 }
+    }
+  }
+
+  if (-not (Test-Path $Enc)) { throw "Not found: $Enc" }
+  foreach ($x in $Extra) { if (-not (Test-Path $x)) { throw "Not found: $x" } }
+  'Checking the .enc SHA-256 before upload...'
+  $whole = (Get-FileHash $Enc -Algorithm SHA256).Hash
+  if ($whole -ne $ExpectedEnc) { throw "STOP: SHA-256 $whole differs from the encryption run ($ExpectedEnc)" }
+  $total = (Get-Item $Enc).Length
+  "  ok: $total bytes, $whole"
+
+  $sec = Read-Host 'Supabase service_role key (typing is hidden)' -AsSecureString
+  $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+  try { $key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+  $auth = @{ Authorization = "Bearer $key"; apikey = $key }
+  $up = @{ Authorization = "Bearer $key"; apikey = $key; 'x-upsert' = 'true' }
+  $fs = $null
+  try {
+    '--- Bucket ---'
+    $body = '{"id":"' + $Bucket + '","name":"' + $Bucket + '","public":false}'
+    try { Invoke-RestMethod -Method Post -Uri "$Project/storage/v1/bucket" -Headers $auth -ContentType 'application/json' -Body $body | Out-Null; "  created '$Bucket' (private)" }
+    catch { $err = Get-HttpError $_; if ($err -match 'already exists|Duplicate|409') { "  '$Bucket' already exists, reusing it" } else { throw "Bucket create failed: $err" } }
+    $b = Invoke-RestMethod -Method Get -Uri "$Project/storage/v1/bucket/$Bucket" -Headers $auth
+    if ($b.public) { throw "STOP: bucket '$Bucket' is PUBLIC. Nothing was uploaded." }
+    '  bucket is private (ok)'
+
+    '--- Parts ---'
+    $fs = [IO.File]::OpenRead((Resolve-Path $Enc).Path)
+    $buf = New-Object byte[] $PartSize
+    $parts = @(); $i = 0
+    while (($n = Read-Full $fs $buf) -gt 0) {
+      $i++
+      $name = '{0}/part-{1:D3}.bin' -f $Prefix, $i
+      $sha = Get-Sha $buf $n
+      if ($n -eq $buf.Length) { $data = $buf } else { $data = New-Object byte[] $n; [Array]::Copy($buf, $data, $n) }
+      $uri = "$Project/storage/v1/object/$Bucket/$name"
+      Send-WithRetry { Invoke-WebRequest -Method Post -Uri $uri -Headers $up -ContentType 'application/octet-stream' -Body $data -UseBasicParsing -TimeoutSec 900 | Out-Null } "part $i" | Out-Null
+      $parts += [pscustomobject]@{ part = $i; name = $name; bytes = $n; sha256 = $sha }
+      '  part {0:D3}: {1,10:N0} bytes  {2}' -f $i, $n, $sha
+    }
+    $fs.Dispose(); $fs = $null
+    if ((($parts | Measure-Object bytes -Sum).Sum) -ne $total) { throw 'STOP: the parts do not add up to the file size' }
+
+    '--- Manifest and checksum files ---'
+    $manifest = [pscustomobject]@{
+      file = $Enc; bytes = $total; sha256 = $whole; part_size = $PartSize; part_count = $parts.Count
+      created = (Get-Date).ToString('s'); parts = $parts
+    }
+    $mfLocal = "$Prefix-manifest.json"
+    [IO.File]::WriteAllText((Join-Path (Get-Location).Path $mfLocal), ($manifest | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $false))
+    foreach ($f in @($mfLocal) + $Extra) {
+      $ct = if ($f -like '*.json') { 'application/json' } else { 'text/plain' }
+      $uri = "$Project/storage/v1/object/$Bucket/$Prefix/$f"
+      Send-WithRetry { Invoke-WebRequest -Method Post -Uri $uri -Headers $up -ContentType $ct -InFile $f -UseBasicParsing -TimeoutSec 120 | Out-Null } $f | Out-Null
+      "  uploaded $f"
+    }
+
+    '--- Check what arrived ---'
+    $list = Invoke-RestMethod -Method Post -Uri "$Project/storage/v1/object/list/$Bucket" -Headers $auth -ContentType 'application/json' `
+      -Body ('{"prefix":"' + $Prefix + '","limit":1000,"offset":0}')
+    $bad = 0
+    foreach ($p in $parts) {
+      $leaf = Split-Path $p.name -Leaf
+      $o = $list | Where-Object { $_.name -eq $leaf }
+      $size = if ($o) { [long]$o.metadata.size } else { -1 }
+      if ($size -ne $p.bytes) { $bad++; "  MISMATCH $leaf : expected $($p.bytes), bucket has $size" }
+    }
+    if ($bad) { throw "STOP: $bad part(s) missing or wrong size in the bucket. Run this script again (it overwrites)." }
+    "  all $($parts.Count) parts present with the right sizes, plus the manifest and checksum files"
+    ''
+    "DONE in $([int]((Get-Date) - $started).TotalMinutes) min. Whole file SHA-256: $whole"
+    'Keep the .enc and the plain zip here until our side confirms the decrypt. Send a screenshot of this window.'
+  }
+  catch { "FAILED: $($_.Exception.Message)" }
+  finally {
+    if ($fs) { $fs.Dispose() }
+    $key = $null; $auth = $null; $up = $null; $sec = $null
+  }
+}
+
+----------------------
 
