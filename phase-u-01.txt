@@ -1,0 +1,43 @@
+
+& {
+  $ErrorActionPreference = 'Stop'
+  Set-Location 'C:\Users\r488423\sf-work\sf-export'
+  "Working folder: $((Get-Location).Path)"
+  ''
+  '=== 1. psql in this VDI? ==='
+  $cmd = Get-Command psql -ErrorAction SilentlyContinue
+  if ($cmd) { "On PATH: $($cmd.Source)" } else { 'Not on PATH.' }
+  $found = @(Get-ChildItem 'C:\Program Files\PostgreSQL','C:\Program Files (x86)\PostgreSQL' -Filter psql.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+  if ($found.Count) { $found | ForEach-Object { "Installed: $_" } } else { 'No PostgreSQL install under Program Files.' }
+  ''
+  $dbHost = (Read-Host 'Supabase host (db.<project-ref>.supabase.co)').Trim()
+  $poolHost = (Read-Host 'Pooler host (optional, Enter to skip)').Trim()
+  $ref = ($dbHost -replace '^db\.','') -replace '\.supabase\.co$',''
+  function Test-Port([string]$h, [int]$p) {
+    $c = New-Object Net.Sockets.TcpClient
+    try { $ok = $c.BeginConnect($h, $p, $null, $null).AsyncWaitHandle.WaitOne(5000) -and $c.Connected; if ($ok) { 'OPEN' } else { 'BLOCKED or timeout' } }
+    catch { "FAILED: $($_.Exception.InnerException.Message)" } finally { $c.Close() }
+  }
+  ''
+  '=== 2. Name lookup ==='
+  try { [Net.Dns]::GetHostAddresses($dbHost) | ForEach-Object { "$dbHost -> $($_.IPAddressToString)" } } catch { "DNS FAILED for $dbHost" }
+  ''
+  '=== 3. Database ports ==='
+  "$dbHost : 5432 -> $(Test-Port $dbHost 5432)"
+  "$dbHost : 6543 -> $(Test-Port $dbHost 6543)"
+  if ($poolHost) { "$poolHost : 5432 -> $(Test-Port $poolHost 5432)"; "$poolHost : 6543 -> $(Test-Port $poolHost 6543)" }
+  ''
+  '=== 4. HTTPS API (401 = reachable, which is good) ==='
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  $url = "https://$ref.supabase.co/rest/v1/"
+  try { $r = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 15; "$url -> HTTP $($r.StatusCode)" }
+  catch { if ($_.Exception.Response) { "$url -> HTTP $([int]$_.Exception.Response.StatusCode)" } else { "$url -> NOT REACHABLE: $($_.Exception.Message)" } }
+  ''
+  '=== 5. Encrypted bundle here? ==='
+  Get-ChildItem -Filter '*.enc*' -ErrorAction SilentlyContinue | ForEach-Object { '{0}  {1:N0} bytes' -f $_.Name, $_.Length }
+  ''
+  'Done. Send a screenshot of this window.'
+}
+
+--------------------
+
