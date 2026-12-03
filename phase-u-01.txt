@@ -41,3 +41,21 @@
 
 --------------------
 
+& {
+  Set-Location 'C:\Users\r488423\sf-work'
+  "Working folder: $((Get-Location).Path)"
+  ''
+  '=== Encrypted bundle and checksum files ==='
+  Get-ChildItem -Filter 'sf-export-bundle-*' | ForEach-Object { '{0}  {1:N0} bytes' -f $_.Name, $_.Length }
+  ''
+  '=== HTTPS API (401 = reachable, which is good) ==='
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  $url = 'https://vxrboxnbrpdcddkoobgm.supabase.co/rest/v1/'
+  try { $r = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 15; "$url -> HTTP $($r.StatusCode)" }
+  catch { if ($_.Exception.Response) { "$url -> HTTP $([int]$_.Exception.Response.StatusCode)" } else { "$url -> NOT REACHABLE: $($_.Exception.Message)" } }
+  ''
+  'Done. Send a screenshot of this window.'
+}
+
+-------------------
+
