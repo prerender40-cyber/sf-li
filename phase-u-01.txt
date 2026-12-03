@@ -114,11 +114,12 @@
   $total = (Get-Item $Enc).Length
   "  ok: $total bytes, $whole"
 
-  $sec = Read-Host 'Supabase service_role key (typing is hidden)' -AsSecureString
+  $sec = Read-Host 'Supabase service_role key (sb_secret_... ; typing is hidden)' -AsSecureString
   $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
   try { $key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
-  $auth = @{ Authorization = "Bearer $key"; apikey = $key }
-  $up = @{ Authorization = "Bearer $key"; apikey = $key; 'x-upsert' = 'true' }
+  # New-style secret keys (sb_secret_...) go in the apikey header only; a legacy service_role JWT also goes in Authorization.
+  if ($key -like 'sb_secret_*') { $auth = @{ apikey = $key } } else { $auth = @{ Authorization = "Bearer $key"; apikey = $key } }
+  $up = $auth.Clone(); $up['x-upsert'] = 'true'
   $fs = $null
   try {
     '--- Bucket ---'
