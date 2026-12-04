@@ -1,0 +1,126 @@
+& {
+  $App    = 'SJO'    # SJO | ROSPBU | GP | SHARED
+  $VfMode = 'lean'   # lean | full
+  $ErrorActionPreference = 'Stop'
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  Set-Location 'C:\Users\r488423\sf-work-compact\sf-export'
+  $root = (Resolve-Path 'force-app\main\default').Path
+  $outDir = 'C:\Users\r488423\sf-work-compact\code-review'
+  $idx = @(Import-Csv (Join-Path $outDir 'code-index.csv'))
+  $W = 150; $H = 50
+  try { $ws = $Host.UI.RawUI.WindowSize; if ($ws.Width -ge 60 -and $ws.Height -ge 20) { $W = $ws.Width - 1; $H = $ws.Height } } catch { }
+  $PageRows = $H - 3
+  $sep = [string][char]0xA6
+
+  $rxHtml = New-Object regex '<!--[\s\S]*?-->'
+  $rxCode = New-Object regex ('/\*[\s\S]*?\*/|''(?:\\.|[^''\\\r\n])*''|"(?:\\.|[^"\\\r\n])*"|//[^\r\n]*')
+  $keepBreaks = [Text.RegularExpressions.MatchEvaluator] {
+    param($m)
+    if ($m.Value[0] -eq [char]39 -or $m.Value[0] -eq [char]34) { return $m.Value }
+    return ($m.Value -replace '[^\n]', '')
+  }
+  $onlyBreaks = [Text.RegularExpressions.MatchEvaluator] { param($m) return ($m.Value -replace '[^\n]', '') }
+  $rxStyle = New-Object regex '(?i)<style[\s\S]*?</style>'
+  $rxAttr = New-Object regex '(?i)\s(style|styleClass|class|width|height|align|valign|cellpadding|cellspacing|border|bgcolor|colspan|rowspan|nowrap)\s*=\s*("[^"]*"|''[^'']*'')'
+  $rxBare = New-Object regex '(?i)^(\s*(</?(div|span|td|tr|th|table|tbody|thead|tfoot|br|p|center|b|i|u|font|ul|ol|li|hr|h[1-6]|label|strong|em|small)\s*/?>|&nbsp;))+\s*$'
+  function Get-CompactLines([string]$Text, [string]$Kind) {
+    $vf = ($Kind -eq 'page' -or $Kind -eq 'component')
+    if ($vf -or $Kind -eq 'lwc') { $Text = $rxHtml.Replace($Text, $keepBreaks) }
+    if ($vf -and $VfMode -eq 'lean') { $Text = $rxStyle.Replace($Text, $onlyBreaks); $Text = $rxAttr.Replace($Text, $onlyBreaks) }
+    $Text = $rxCode.Replace($Text, $keepBreaks)
+    $out = New-Object Collections.Generic.List[object]
+    $n = 0
+    foreach ($l in ($Text -split "`n")) {
+      $n++
+      $t = ($l -replace '\s+', ' ').Trim()
+      if ($vf -and $VfMode -eq 'lean') { $t = ($t -replace '&nbsp;', '').Trim(); if ($rxBare.IsMatch($t)) { continue } }
+      if (-not $t) { continue }
+      if ($t -match '^(?i)(System\.debug|console\.log)\s*\(.*\)\s*;?$') { continue }
+      $out.Add([pscustomobject]@{ n = $n; t = $t })
+    }
+    return , $out
+  }
+  function Get-Rows($Lines) {
+    $rows = New-Object Collections.Generic.List[string]
+    $cur = $null
+    foreach ($x in $Lines) {
+      if ($null -ne $cur -and $cur.Length + 1 + $x.t.Length -le $W) { $cur = $cur + $sep + $x.t; continue }
+      if ($null -ne $cur) { $rows.Add($cur) }
+      $s = ('{0,4}|' -f $x.n) + $x.t
+      while ($s.Length -gt $W) { $rows.Add($s.Substring(0, $W)); $s = '    +' + $s.Substring($W) }
+      $cur = $s
+    }
+    if ($null -ne $cur) { $rows.Add($cur) }
+    return , $rows
+  }
+
+  $inGroup = {
+    param($r)
+    $a = @($r.Apps -split '\+'); $sh = ($r.Basis -eq 'shared')
+    if ($App -eq 'SHARED') { return $sh }
+    if ($sh) { return $false }
+    if ($App -eq 'SJO') { return ($a -contains 'SJO') }
+    if ($App -eq 'ROSPBU') { return (($a -contains 'ROSPBU') -and -not ($a -contains 'SJO')) }
+    return (($a -contains 'GP') -and -not ($a -contains 'SJO') -and -not ($a -contains 'ROSPBU'))
+  }
+  $rank = { param($r) $k = @{ trigger = 0; class = 1; page = 2; component = 3; lwc = 4 }[$r.Kind]; if ($r.Name -match 'InvoiceDetails') { $k -= 10 }; $k }
+  $sel = @($idx | Where-Object { & $inGroup $_ } | Sort-Object { & $rank $_ }, Name)
+  if (-not $sel.Count) { "No files for App '$App'. Use SJO, ROSPBU, GP or SHARED."; return }
+
+  Write-Host "Building $App ($VfMode) from $($sel.Count) files, page = $PageRows rows x $W chars..."
+  $all = New-Object Collections.Generic.List[object]
+  $toc = @(); $texts = @{}
+  foreach ($r in $sel) {
+    $raw = [IO.File]::ReadAllText((Join-Path $root $r.RelPath))
+    $cl = Get-CompactLines $raw $r.Kind
+    $texts[$r.Name] = $cl
+    $first = [int][math]::Floor($all.Count / $PageRows) + 1
+    $before = $all.Count
+    $all.Add([pscustomobject]@{ t = ('=== {0} {1}  ({2} lines, {3} kept) ===' -f $r.Kind, $r.Name, $r.OrigLines, $cl.Count); f = $r.Name; h = $true })
+    foreach ($row in (Get-Rows $cl)) { $all.Add([pscustomobject]@{ t = $row; f = $r.Name; h = $false }) }
+    $toc += [pscustomobject]@{ Kind = $r.Kind; Name = $r.Name; Apps = $r.Apps; Basis = $r.Basis; Orig = $r.OrigLines; Kept = $cl.Count
+      Page = $first; Pages = [math]::Round(($all.Count - $before) / $PageRows, 1) }
+  }
+  $pages = [int][math]::Ceiling($all.Count / $PageRows)
+  $refs = @()
+  if ($App -ne 'SHARED') {
+    foreach ($s in @($idx | Where-Object { $_.Basis -eq 'shared' })) {
+      $rx = New-Object regex ('(?i)\b' + [regex]::Escape($s.Name) + '\b')
+      foreach ($k in $texts.Keys) {
+        $hit = @($texts[$k] | Where-Object { $rx.IsMatch($_.t) } | Select-Object -First 1)
+        if ($hit.Count) { $line = '{0} -> {1}:{2}: {3}' -f $s.Name, $k, $hit[0].n, $hit[0].t; $refs += $line.Substring(0, [math]::Min($line.Length, $W)) }
+      }
+    }
+  }
+  $save = New-Object Collections.Generic.List[string]
+  for ($p = 1; $p -le $pages; $p++) {
+    $save.Add("##### $App $VfMode page $p/$pages")
+    for ($j = ($p - 1) * $PageRows; $j -lt [math]::Min($p * $PageRows, $all.Count); $j++) { $save.Add($all[$j].t) }
+  }
+  $txtFile = Join-Path $outDir "$App-$VfMode.txt"
+  [IO.File]::WriteAllLines($txtFile, $save, (New-Object Text.UTF8Encoding $false))
+
+  $i = 0
+  while ($true) {
+    Clear-Host
+    if ($i -eq 0) {
+      Write-Host "$App ($VfMode): $($sel.Count) files, $pages pages of $PageRows rows x $W chars. Saved: $txtFile" -ForegroundColor Cyan
+      Write-Host (($toc | Format-Table -AutoSize | Out-String -Width $W).Trim())
+      if ($refs.Count) { Write-Host '--- Where this app calls the shared files ---' -ForegroundColor Cyan; $refs | ForEach-Object { Write-Host $_ } }
+    }
+    else {
+      $s0 = ($i - 1) * $PageRows
+      Write-Host ("##### {0} {1}  page {2}/{3}  file: {4}" -f $App, $VfMode, $i, $pages, $all[$s0].f) -ForegroundColor Cyan
+      for ($j = $s0; $j -lt [math]::Min($s0 + $PageRows, $all.Count); $j++) {
+        if ($all[$j].h) { Write-Host $all[$j].t -ForegroundColor Cyan } else { Write-Host $all[$j].t }
+      }
+    }
+    $ans = Read-Host "[$App $VfMode] page $i/$pages   Enter=next  b=back  number=go to  q=quit"
+    if ($ans -eq 'q') { break }
+    if ($ans -eq 'b') { $i = [math]::Max(0, $i - 1); continue }
+    $num = 0
+    if ([int]::TryParse($ans, [ref]$num)) { $i = [math]::Min([math]::Max(0, $num), $pages); continue }
+    if ($i -lt $pages) { $i++ }
+  }
+  "Closed. The pages are also in $txtFile"
+}
