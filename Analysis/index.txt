@@ -1,0 +1,190 @@
+# Analysis 21 (code reading, step 1): index of the GP / SJO / ROSPBU code. Prints NO code, only names and counts.
+# Picks Apex classes, triggers, VF pages, VF components and LWC files that belong to the three invoice apps:
+#   name   = GP / SJO / ROSPBU in the file name (ROS, FRP and LFP apps are not matched),
+#   object = uses an invoice object, an app-prefixed object/field, or a child object of an invoice object,
+#   shared = a class / component / page that a 'name' or 'object' file calls (one hop only).
+# Skips test classes. Removes comments, debug lines, blank lines and indentation to estimate screenshot pages
+# (rows of 160 characters, 75 rows a page; short lines are packed onto one row).
+# Works in the copy sf-work-compact (the original sf-work stays untouched). Writes sf-work-compact\code-review\code-index.csv (one row per file) for the next scripts. Read-only, local files only.
+& {
+  $ErrorActionPreference = 'Stop'
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  Set-Location 'C:\Users\r488423\sf-work-compact\sf-export'
+  "Working folder: $((Get-Location).Path)"
+  $started = Get-Date
+  $root = 'force-app\main\default'
+  $W = 160; $PageRows = 75
+  $invApp = @{ 'BMCRF_GP_Invoice__c' = 'GP'; 'SJO_Invoice__c' = 'SJO'; 'ROSPBU_Invoice__c' = 'ROSPBU' }
+
+  function Get-NameApps([string]$N) {
+    $a = @()
+    if ($N -match '(?i)rospbu') { $a += 'ROSPBU' }
+    if ($N -match '(?i)sjo') { $a += 'SJO' }
+    if ($N -cmatch '(^|_|[a-z])GP([A-Z_]|$)') { $a += 'GP' }
+    return $a
+  }
+  # Comments become empty text but keep their line breaks, so original line numbers stay right. Strings are kept.
+  $rxHtml = New-Object regex '<!--[\s\S]*?-->'
+  $rxCode = New-Object regex ('/\*[\s\S]*?\*/|''(?:\\.|[^''\\\r\n])*''|"(?:\\.|[^"\\\r\n])*"|//[^\r\n]*')
+  $keepBreaks = [Text.RegularExpressions.MatchEvaluator] {
+    param($m)
+    if ($m.Value[0] -eq [char]39 -or $m.Value[0] -eq [char]34) { return $m.Value }
+    return ($m.Value -replace '[^\n]', '')
+  }
+  function Get-CompactLines([string]$Text, [string]$Kind) {
+    if ($Kind -eq 'page' -or $Kind -eq 'component' -or $Kind -eq 'lwc') { $Text = $rxHtml.Replace($Text, $keepBreaks) }
+    $Text = $rxCode.Replace($Text, $keepBreaks)
+    $out = New-Object Collections.Generic.List[object]
+    $n = 0
+    foreach ($l in ($Text -split "`n")) {
+      $n++
+      $t = ($l -replace '\s+', ' ').Trim()
+      if (-not $t) { continue }
+      if ($t -match '^(?i)(System\.debug|console\.log)\s*\(.*\)\s*;?$') { continue }
+      $out.Add([pscustomobject]@{ n = $n; t = $t })
+    }
+    return , $out
+  }
+  function Get-RowCount($Lines) {
+    $rows = 1; $cur = $W   # 1 header row per file
+    foreach ($x in $Lines) {
+      $len = $x.t.Length
+      if ($cur + 1 + $len -le $W) { $cur += 1 + $len; continue }
+      $len += ([string]$x.n).Length + 1   # each row starts with the original line number
+      $k = [math]::Ceiling($len / $W); $rows += $k; $cur = $len - $W * ($k - 1)
+    }
+    return $rows
+  }
+
+  '--- Child objects of the three invoice objects ---'
+  $child = @{}
+  foreach ($od in @(Get-ChildItem "$root\objects" -Directory -ErrorAction SilentlyContinue)) {
+    if ($invApp.ContainsKey($od.Name)) { continue }
+    $fd = Join-Path $od.FullName 'fields'
+    if (-not (Test-Path $fd)) { continue }
+    $hits = @(Select-String -Path "$fd\*.field-meta.xml" -Pattern '<referenceTo>(BMCRF_GP_Invoice__c|SJO_Invoice__c|ROSPBU_Invoice__c)</referenceTo>')
+    foreach ($h in $hits) { $child[$od.Name] = @(@($child[$od.Name]) + $invApp[$h.Matches[0].Groups[1].Value] | Where-Object { $_ } | Sort-Object -Unique) }
+  }
+  if ($child.Count) { $child.Keys | Sort-Object | ForEach-Object { '  {0} -> {1}' -f $_, ($child[$_] -join '+') } } else { '  none found' }
+  $rxObj = New-Object regex '(?i)\b(ROSPBU_\w+?|SJO_\w+?|BMCRF_GP_\w+?|GP_\w+?)__[cr]\b'
+  $rxChild = $null
+  if ($child.Count) { $rxChild = New-Object regex ('(?i)\b(' + (($child.Keys | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\b') }
+
+  '--- Reading files ---'
+  $kinds = @(
+    @{ k = 'class'; d = 'classes'; f = '*.cls' }, @{ k = 'trigger'; d = 'triggers'; f = '*.trigger' },
+    @{ k = 'page'; d = 'pages'; f = '*.page' }, @{ k = 'component'; d = 'components'; f = '*.component' })
+  $files = New-Object Collections.Generic.List[object]
+  foreach ($d in $kinds) {
+    foreach ($fi in @(Get-ChildItem "$root\$($d.d)" -Filter $d.f -File -ErrorAction SilentlyContinue)) {
+      $files.Add([pscustomobject]@{ Kind = $d.k; Name = $fi.BaseName; Comp = $fi.BaseName; Path = $fi.FullName })
+    }
+  }
+  foreach ($fi in @(Get-ChildItem "$root\lwc" -Recurse -File -Include '*.js', '*.html' -ErrorAction SilentlyContinue)) {
+    if ($fi.FullName -match '\\__tests__\\') { continue }
+    $files.Add([pscustomobject]@{ Kind = 'lwc'; Name = "$($fi.Directory.Name)/$($fi.Name)"; Comp = $fi.Directory.Name; Path = $fi.FullName })
+  }
+  $base = (Resolve-Path $root).Path
+  $recs = New-Object Collections.Generic.List[object]
+  $scanned = @{}; $tests = 0
+  foreach ($f in $files) {
+    $scanned[$f.Kind] = 1 + [int]$scanned[$f.Kind]
+    $raw = [IO.File]::ReadAllText($f.Path)
+    $cl = Get-CompactLines $raw $f.Kind
+    $txt = if ($cl.Count) { [string]::Join("`n", @($cl | ForEach-Object { $_.t })) } else { '' }
+    if ($f.Kind -eq 'class' -and $txt -match '(?i)@isTest\b|\btestMethod\b') { $tests++; continue }
+    $oa = @()
+    foreach ($m in $rxObj.Matches($txt)) {
+      $v = $m.Groups[1].Value
+      $oa += $(if ($v -match '(?i)^ROSPBU') { 'ROSPBU' } elseif ($v -match '(?i)^SJO') { 'SJO' } else { 'GP' })
+    }
+    if ($rxChild) { foreach ($m in $rxChild.Matches($txt)) { $oa += $child[$m.Groups[1].Value] } }
+    $recs.Add([pscustomobject]@{
+        Kind = $f.Kind; Name = $f.Name; Comp = $f.Comp; RelPath = $f.Path.Substring($base.Length + 1)
+        OrigLines = ($raw -split "`n").Count; CompactLines = $cl.Count; Rows = (Get-RowCount $cl)
+        NameApps = @(Get-NameApps $f.Comp); ObjApps = @($oa | Sort-Object -Unique); Text = $txt
+        Basis = ''; Apps = @()
+      })
+  }
+  foreach ($r in $recs) {
+    if ($r.NameApps.Count) { $r.Basis = 'name' } elseif ($r.ObjApps.Count) { $r.Basis = 'object' }
+    $r.Apps = @(@($r.NameApps) + @($r.ObjApps) | Sort-Object -Unique)
+  }
+  $seeds = @($recs | Where-Object { $_.Basis })
+
+  # One hop: classes, components and pages that a seed file names (Apex is case-insensitive).
+  $byName = New-Object 'Collections.Generic.Dictionary[string,object]' ([StringComparer]::OrdinalIgnoreCase)
+  foreach ($r in $recs) {
+    if ($r.Basis -or $r.Kind -eq 'trigger' -or $r.Kind -eq 'lwc') { continue }
+    if (-not $byName.ContainsKey($r.Name)) { $byName[$r.Name] = New-Object Collections.Generic.List[object] }
+    $byName[$r.Name].Add($r)
+  }
+  $rxTok = New-Object regex '\b[A-Za-z]\w*\b'
+  function Get-CalledNames([string]$Txt) {
+    $seen = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($m in $rxTok.Matches($Txt)) { if ($byName.ContainsKey($m.Value)) { [void]$seen.Add($m.Value) } }
+    return , $seen
+  }
+  foreach ($s in $seeds) {
+    foreach ($nm in (Get-CalledNames $s.Text)) {
+      foreach ($t in $byName[$nm]) { $t.Basis = 'shared'; $t.Apps = @(@($t.Apps) + @($s.Apps) | Sort-Object -Unique) }
+    }
+  }
+  $picked = @($recs | Where-Object { $_.Basis })
+  $hop2 = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+  foreach ($s in @($picked | Where-Object { $_.Basis -eq 'shared' })) {
+    foreach ($nm in (Get-CalledNames $s.Text)) { if (-not @($byName[$nm] | Where-Object { $_.Basis }).Count) { [void]$hop2.Add($nm) } }
+  }
+  $scanText = ($scanned.Keys | Sort-Object | ForEach-Object { "$_ $($scanned[$_])" }) -join ', '
+  "  scanned: $scanText; test classes skipped: $tests"
+  "  picked: $($picked.Count) files (name $(@($picked | Where-Object Basis -eq 'name').Count), object $(@($picked | Where-Object Basis -eq 'object').Count), shared $(@($picked | Where-Object Basis -eq 'shared').Count))"
+
+  '--- Per app (shared = called by those apps) ---'
+  $groups = $picked | Group-Object { $(if ($_.Basis -eq 'shared') { 'shared:' } else { '' }) + ($_.Apps -join '+') }
+  $tab = foreach ($g in $groups) {
+    $k = $g.Group
+    [pscustomobject]@{
+      Apps = $g.Name; Class = @($k | Where-Object Kind -eq 'class').Count; Trig = @($k | Where-Object Kind -eq 'trigger').Count
+      Page = @($k | Where-Object Kind -eq 'page').Count; Comp = @($k | Where-Object Kind -eq 'component').Count
+      Lwc = @($k | Where-Object Kind -eq 'lwc').Count; OrigLines = ($k | Measure-Object OrigLines -Sum).Sum
+      Compact = ($k | Measure-Object CompactLines -Sum).Sum; Rows = ($k | Measure-Object Rows -Sum).Sum
+      Pages = [math]::Ceiling(($k | Measure-Object Rows -Sum).Sum / $PageRows)
+    }
+  }
+  $tab = @($tab | Sort-Object Apps)
+  $tab += [pscustomobject]@{ Apps = 'TOTAL'; Class = ($tab | Measure-Object Class -Sum).Sum; Trig = ($tab | Measure-Object Trig -Sum).Sum
+    Page = ($tab | Measure-Object Page -Sum).Sum; Comp = ($tab | Measure-Object Comp -Sum).Sum; Lwc = ($tab | Measure-Object Lwc -Sum).Sum
+    OrigLines = ($tab | Measure-Object OrigLines -Sum).Sum; Compact = ($tab | Measure-Object Compact -Sum).Sum
+    Rows = ($tab | Measure-Object Rows -Sum).Sum; Pages = ($tab | Measure-Object Pages -Sum).Sum }
+  ($tab | Format-Table -AutoSize | Out-String -Width 200).TrimEnd()
+
+  '--- 15 largest files ---'
+  (@($picked | Sort-Object Rows -Descending | Select-Object -First 15 | ForEach-Object {
+        [pscustomobject]@{ Kind = $_.Kind; Name = $_.Name; Apps = $_.Apps -join '+'; Basis = $_.Basis; Orig = $_.OrigLines
+          Compact = $_.CompactLines; Pages = [math]::Round($_.Rows / $PageRows, 1) } }) | Format-Table -AutoSize | Out-String -Width 200).TrimEnd()
+
+  '--- Static resources used by the picked pages / components ---'
+  $res = @($picked | Where-Object { $_.Kind -eq 'page' -or $_.Kind -eq 'component' } |
+      ForEach-Object { [regex]::Matches($_.Text, '\$Resource\.(\w+)') | ForEach-Object { $_.Groups[1].Value } } | Sort-Object -Unique)
+  $resRows = foreach ($n in $res) {
+    $p = Join-Path "$root\staticresources" $n
+    $js = @(); if (Test-Path $p -PathType Container) { $js = @(Get-ChildItem $p -Recurse -File -Include '*.js' | Where-Object { $_.Name -notmatch '\.min\.js$' }) }
+    $lines = 0; foreach ($j in $js) { $lines += ([IO.File]::ReadAllText($j.FullName) -split "`n").Count }
+    $lib = $n -match '(?i)jquery|bootstrap|select2|moment|datatable|font|slds|angular|lodash|chart|knockout|underscore|ui'
+    '{0}{1} ({2} js, {3} lines)' -f $n, $(if ($lib) { ' [lib?]' } else { '' }), $js.Count, $lines
+  }
+  if ($resRows) { '  ' + ($resRows -join '; ') } else { '  none' }
+  "--- Not included: $($hop2.Count) more classes/components/pages that the shared files call (2nd hop) ---"
+  if ($hop2.Count) { '  ' + ((@($hop2) | Sort-Object | Select-Object -First 12) -join ', ') + $(if ($hop2.Count -gt 12) { ', ...' } else { '' }) }
+
+  $outDir = 'C:\Users\r488423\sf-work-compact\code-review'
+  if (-not (Test-Path $outDir)) { New-Item -ItemType Directory $outDir | Out-Null }
+  $order = @{ 'SJO' = 1; 'ROSPBU' = 2; 'GP' = 3 }
+  $picked | Sort-Object { $(if ($_.Basis -eq 'shared') { 9 } else { [int]$order[$_.Apps[0]] }) }, Kind, Name | ForEach-Object {
+    [pscustomobject]@{ Kind = $_.Kind; Name = $_.Name; Apps = $_.Apps -join '+'; Basis = $_.Basis; OrigLines = $_.OrigLines
+      CompactLines = $_.CompactLines; Rows = $_.Rows; RelPath = $_.RelPath }
+  } | Export-Csv (Join-Path $outDir 'code-index.csv') -NoTypeInformation -Encoding UTF8
+  "Saved: $outDir\code-index.csv   ($([int]((Get-Date) - $started).TotalSeconds) s)"
+  'Send a screenshot of this window.'
+}
+
