@@ -1,0 +1,143 @@
+# Analysis 27 (code reading, step 5): show the "settings with business logic" IN FULL, one screen-sized page at a time,
+# in the same lean format as scripts 22/26 (rows "NNNN|elem¦elem", cyan "=== kind Name (N lines, M kept) ===" headers).
+# Nothing is summarised: only indentation, blank lines and the <?xml?> declaration are dropped; every leaf element
+# <tag>value</tag> is shown as "tag: value" (entities decoded), container tags are kept, so the XML can be rebuilt.
+# Set $Part:
+#   FLOWS  = every flow on our objects (the 3 invoice objects + their child/config objects) or named GP/SJO/ROSPBU,
+#            all versions/statuses (Active, Draft, Obsolete ...), full XML.
+#   FIELDS = (1) every formula field and every validation rule on those objects, full XML;
+#            (2) the custom settings our code uses: object definition + all its field definitions, full XML.
+# Page 0 = table of contents (item, status/type, start page, pages). Keys: Enter = next, b = back, number = go to, q = quit.
+# Also saves the pages to code-review\SETTINGS-<Part>.txt. Uses code-review\code-index.csv (script 21) to find the
+# custom settings our code uses. Read-only on force-app, no Salesforce calls.
+# Before running: maximize the PowerShell window. The page size follows the window size.
+& {
+  $Part = 'FLOWS'   # FLOWS | FIELDS
+  $ErrorActionPreference = 'Stop'
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  Set-Location 'C:\Users\r488423\sf-work-compact\sf-export'
+  $root = (Resolve-Path 'force-app\main\default').Path
+  $outDir = 'C:\Users\r488423\sf-work-compact\code-review'
+  $idx = @(Import-Csv (Join-Path $outDir 'code-index.csv'))
+  $W = 150; $H = 50
+  try { $ws = $Host.UI.RawUI.WindowSize; if ($ws.Width -ge 60 -and $ws.Height -ge 20) { $W = $ws.Width - 1; $H = $ws.Height } } catch { }
+  $PageRows = $H - 3
+  $sep = [string][char]0xA6
+  $objs = @('BMCRF_GP_Invoice__c', 'SJO_Invoice__c', 'ROSPBU_Invoice__c', 'BMCRF_GP_CCPP__c', 'BMCRF_GP_PONumber__c',
+    'BMCRF_GP_PO_Entry_Imputation_Table__c', 'SJO_Code_Table__c', 'ROSPBU_Code_Table__c', 'SJO_Configuration_Data__c', 'ROSPBU_Configuration_Data__c')
+  $rxObjs = '(?i)\b(' + (($objs | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\b'
+  $rxApp = '(?i)rospbu|sjo|(^|_|[a-z])GP([A-Z_]|$)'
+
+  $rxLeaf = New-Object regex '^<(\w+)>(.*)</\1>$'
+  function Get-CompactLines([string]$Text) {
+    $out = New-Object Collections.Generic.List[object]
+    $n = 0
+    foreach ($l in ($Text -split "`n")) {
+      $n++
+      $t = ($l -replace '\s+', ' ').Trim()
+      if (-not $t -or $t -match '^<\?xml') { continue }
+      $lm = $rxLeaf.Match($t); if ($lm.Success) { $t = $lm.Groups[1].Value + ': ' + [Net.WebUtility]::HtmlDecode($lm.Groups[2].Value) }
+      $out.Add([pscustomobject]@{ n = $n; t = $t })
+    }
+    return , $out
+  }
+  function Get-Rows($Lines) {
+    $rows = New-Object Collections.Generic.List[string]
+    $cur = $null
+    foreach ($x in $Lines) {
+      if ($null -ne $cur -and $cur.Length + 1 + $x.t.Length -le $W) { $cur = $cur + $sep + $x.t; continue }
+      if ($null -ne $cur) { $rows.Add($cur) }
+      $s = ('{0,4}|' -f $x.n) + $x.t
+      while ($s.Length -gt $W) { $rows.Add($s.Substring(0, $W)); $s = '    +' + $s.Substring($W) }
+      $cur = $s
+    }
+    if ($null -ne $cur) { $rows.Add($cur) }
+    return , $rows
+  }
+  function Get-NonBlank([string]$Text) { return @($Text -split "`n" | Where-Object { $_.Trim() }).Count }
+  function Get-Tag([string]$Text, [string]$Tag) { $m = [regex]::Match($Text, "<$Tag>([^<]*)</$Tag>"); if ($m.Success) { return $m.Groups[1].Value } else { return '' } }
+
+  $sel = New-Object Collections.Generic.List[object]
+  function Add-Sel($Kind, $Name, $Text, $Note) { $sel.Add([pscustomobject]@{ Kind = $Kind; Name = $Name; Text = $Text; Note = $Note }) }
+
+  if ($Part -eq 'FLOWS') {
+    foreach ($f in @(Get-ChildItem (Join-Path $root 'flows') -File -Filter *.flow-meta.xml -ErrorAction SilentlyContinue | Sort-Object Name)) {
+      $x = [IO.File]::ReadAllText($f.FullName)
+      $nm = $f.Name -replace '\.flow-meta\.xml$', ''
+      $hit = [regex]::Matches($x, $rxObjs) | ForEach-Object { $_.Value } | Sort-Object -Unique
+      if (-not $hit -and $nm -notmatch $rxApp) { continue }
+      $note = '{0} {1}; objects: {2}' -f (Get-Tag $x 'status'), (Get-Tag $x 'processType'), (@($hit) -join ',')
+      Add-Sel 'flow' $nm $x $note
+    }
+  }
+  elseif ($Part -eq 'FIELDS') {
+    foreach ($o in $objs) {
+      foreach ($f in @(Get-ChildItem (Join-Path $root "objects\$o\fields") -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        $x = [IO.File]::ReadAllText($f.FullName)
+        if ($x -notmatch '<formula>') { continue }
+        Add-Sel 'formulaField' "$o.$($f.Name -replace '\.field-meta\.xml$','')" $x (Get-Tag $x 'type')
+      }
+      foreach ($f in @(Get-ChildItem (Join-Path $root "objects\$o\validationRules") -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        $x = [IO.File]::ReadAllText($f.FullName)
+        Add-Sel 'validationRule' "$o.$($f.Name -replace '\.validationRule-meta\.xml$','')" $x ('active=' + (Get-Tag $x 'active'))
+      }
+    }
+    $codeAll = (@($idx | ForEach-Object { [IO.File]::ReadAllText((Join-Path $root $_.RelPath)) }) -join "`n")
+    $setUsed = @([regex]::Matches($codeAll, '(?i)\$Setup\.(\w+__c)|\b(\w+__c)\.(getInstance|getValues|getOrgDefaults|getAll)\b') |
+        ForEach-Object { if ($_.Groups[1].Value) { $_.Groups[1].Value } else { $_.Groups[2].Value } } | Sort-Object -Unique)
+    foreach ($s in $setUsed) {
+      $od = Join-Path $root "objects\$s"
+      if (-not (Test-Path $od)) { Add-Sel 'note' "$s (definition not in the download)" '' ''; continue }
+      $om = Join-Path $od "$s.object-meta.xml"
+      if (Test-Path $om) { $x = [IO.File]::ReadAllText($om); Add-Sel 'customSetting' $s $x ((Get-Tag $x 'customSettingsType') + ' ' + (Get-Tag $x 'visibility')) }
+      foreach ($f in @(Get-ChildItem (Join-Path $od 'fields') -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        Add-Sel 'settingField' "$s.$($f.Name -replace '\.field-meta\.xml$','')" ([IO.File]::ReadAllText($f.FullName)) ''
+      }
+    }
+  }
+  else { "Unknown Part '$Part'. Use FLOWS or FIELDS."; return }
+  if (-not $sel.Count) { "Nothing found for Part '$Part'."; return }
+
+  Write-Host "Building $Part from $($sel.Count) items, page = $PageRows rows x $W chars..."
+  $all = New-Object Collections.Generic.List[object]
+  $toc = @()
+  foreach ($it in $sel) {
+    $cl = Get-CompactLines $it.Text
+    $first = [int][math]::Floor($all.Count / $PageRows) + 1
+    $before = $all.Count
+    $all.Add([pscustomobject]@{ t = ('=== {0} {1}  ({2} lines, {3} kept) ===' -f $it.Kind, $it.Name, (Get-NonBlank $it.Text), $cl.Count); f = $it.Name; h = $true })
+    foreach ($row in (Get-Rows $cl)) { $all.Add([pscustomobject]@{ t = $row; f = $it.Name; h = $false }) }
+    $toc += [pscustomobject]@{ Kind = $it.Kind; Name = $it.Name; Kept = $cl.Count; Page = $first; Pages = [math]::Round(($all.Count - $before) / $PageRows, 1); Note = $it.Note }
+  }
+  $pages = [int][math]::Ceiling($all.Count / $PageRows)
+  $save = New-Object Collections.Generic.List[string]
+  for ($p = 1; $p -le $pages; $p++) {
+    $save.Add("##### SETTINGS $Part page $p/$pages")
+    for ($j = ($p - 1) * $PageRows; $j -lt [math]::Min($p * $PageRows, $all.Count); $j++) { $save.Add($all[$j].t) }
+  }
+  $txtFile = Join-Path $outDir "SETTINGS-$Part.txt"
+  [IO.File]::WriteAllLines($txtFile, $save, (New-Object Text.UTF8Encoding $false))
+
+  $i = 0
+  while ($true) {
+    Clear-Host
+    if ($i -eq 0) {
+      Write-Host "SETTINGS $($Part): $($sel.Count) items, $pages pages of $PageRows rows x $W chars. Saved: $txtFile" -ForegroundColor Cyan
+      Write-Host (($toc | Format-Table -AutoSize | Out-String -Width $W).Trim())
+    }
+    else {
+      $s0 = ($i - 1) * $PageRows
+      Write-Host ("##### SETTINGS {0}  page {1}/{2}  item: {3}" -f $Part, $i, $pages, $all[$s0].f) -ForegroundColor Cyan
+      for ($j = $s0; $j -lt [math]::Min($s0 + $PageRows, $all.Count); $j++) {
+        if ($all[$j].h) { Write-Host $all[$j].t -ForegroundColor Cyan } else { Write-Host $all[$j].t }
+      }
+    }
+    $ans = Read-Host "[SETTINGS $Part] page $i/$pages   Enter=next  b=back  number=go to  q=quit"
+    if ($ans -eq 'q') { break }
+    if ($ans -eq 'b') { $i = [math]::Max(0, $i - 1); continue }
+    $num = 0
+    if ([int]::TryParse($ans, [ref]$num)) { $i = [math]::Min([math]::Max(0, $num), $pages); continue }
+    if ($i -lt $pages) { $i++ }
+  }
+  "Closed. The pages are also in $txtFile"
+}
