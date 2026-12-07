@@ -1,0 +1,189 @@
+# Analysis 26 (code reading, step 4): show the REMAINING code-like items one screen-sized page at a time,
+# in the same lean format as script 22 (rows "NNNN|elem¦elem", cyan "=== kind Name (N lines, M kept) ===" headers).
+# Uses code-review\code-index.csv (script 21) and code-review\remaining-index.csv (script 23). Read-only on force-app.
+# Set $Part:
+#   MAIL   = our 3 e-mail services (settings) + our e-mail templates (settings + body; HTML/VF in lean mode)
+#   LABELS = the custom labels our 92 files use (name ¦ value)
+#   JS     = our own JavaScript in the static resources our pages load (libraries left out; zipped .bin resources
+#            are opened read-only in memory, nothing is unpacked to disk)
+#   ROS    = BMCRF_ROSViewInvoicesController + the small ROS header / footer / SitePoweredBy the shared page calls
+#            (set $RosAll = $true to add the big ROS pages BMCRF_ROSInvoiceDetails and BMCRF_ROSAdminConfig)
+# Page 0 = table of contents (item, start page, pages). Keys: Enter = next, b = back, number = go to page, q = quit.
+# Also saves the pages to code-review\REMAINING-<Part>.txt.
+# Before running: maximize the PowerShell window. The page size follows the window size.
+& {
+  $Part   = 'MAIL'   # MAIL | LABELS | JS | ROS
+  $RosAll = $false
+  $ErrorActionPreference = 'Stop'
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  Set-Location 'C:\Users\r488423\sf-work-compact\sf-export'
+  $root = (Resolve-Path 'force-app\main\default').Path
+  $outDir = 'C:\Users\r488423\sf-work-compact\code-review'
+  $idx = @(Import-Csv (Join-Path $outDir 'code-index.csv'))
+  $rem = @(Import-Csv (Join-Path $outDir 'remaining-index.csv'))
+  $W = 150; $H = 50
+  try { $ws = $Host.UI.RawUI.WindowSize; if ($ws.Width -ge 60 -and $ws.Height -ge 20) { $W = $ws.Width - 1; $H = $ws.Height } } catch { }
+  $PageRows = $H - 3
+  $sep = [string][char]0xA6
+
+  $rxHtml = New-Object regex '<!--[\s\S]*?-->'
+  $rxCode = New-Object regex ('/\*[\s\S]*?\*/|''(?:\\.|[^''\\\r\n])*''|"(?:\\.|[^"\\\r\n])*"|//[^\r\n]*')
+  $keepBreaks = [Text.RegularExpressions.MatchEvaluator] {
+    param($m)
+    if ($m.Value[0] -eq [char]39 -or $m.Value[0] -eq [char]34) { return $m.Value }
+    return ($m.Value -replace '[^\n]', '')
+  }
+  $onlyBreaks = [Text.RegularExpressions.MatchEvaluator] { param($m) return ($m.Value -replace '[^\n]', '') }
+  $rxStyle = New-Object regex '(?i)<style[\s\S]*?</style>'
+  $rxAttr = New-Object regex '(?i)\s(style|styleClass|class|width|height|align|valign|cellpadding|cellspacing|border|bgcolor|colspan|rowspan|nowrap)\s*=\s*("[^"]*"|''[^'']*'')'
+  $rxBare = New-Object regex '(?i)^(\s*(</?(div|span|td|tr|th|table|tbody|thead|tfoot|br|p|center|b|i|u|font|ul|ol|li|hr|h[1-6]|label|strong|em|small)\s*/?>|&nbsp;))+\s*$'
+  $rxLeaf = New-Object regex '^<(\w+)>(.*)</\1>$'
+  # Kinds: code (Apex/JS: comments out), vf (VF/HTML lean: comments, <style>, layout attributes and bare layout tags out),
+  # text (as is), xml (metadata: each leaf <tag>value</tag> becomes "tag: value", XML declaration dropped)
+  function Get-CompactLines([string]$Text, [string]$Kind) {
+    if ($Kind -eq 'vf') { $Text = $rxHtml.Replace($Text, $keepBreaks); $Text = $rxStyle.Replace($Text, $onlyBreaks); $Text = $rxAttr.Replace($Text, $onlyBreaks) }
+    if ($Kind -eq 'code' -or $Kind -eq 'vf') { $Text = $rxCode.Replace($Text, $keepBreaks) }
+    $out = New-Object Collections.Generic.List[object]
+    $n = 0
+    foreach ($l in ($Text -split "`n")) {
+      $n++
+      $t = ($l -replace '\s+', ' ').Trim()
+      if ($Kind -eq 'vf') { $t = ($t -replace '&nbsp;', '').Trim(); if ($rxBare.IsMatch($t)) { continue } }
+      if ($Kind -eq 'xml') {
+        if ($t -match '^<\?xml') { continue }
+        $lm = $rxLeaf.Match($t); if ($lm.Success) { $t = $lm.Groups[1].Value + ': ' + [Net.WebUtility]::HtmlDecode($lm.Groups[2].Value) }
+      }
+      if (-not $t) { continue }
+      if ($Kind -eq 'code' -and $t -match '^(?i)(System\.debug|console\.log)\s*\(.*\)\s*;?$') { continue }
+      $out.Add([pscustomobject]@{ n = $n; t = $t })
+    }
+    return , $out
+  }
+  function Get-Rows($Lines) {
+    $rows = New-Object Collections.Generic.List[string]
+    $cur = $null
+    foreach ($x in $Lines) {
+      if ($null -ne $cur -and $cur.Length + 1 + $x.t.Length -le $W) { $cur = $cur + $sep + $x.t; continue }
+      if ($null -ne $cur) { $rows.Add($cur) }
+      $s = ('{0,4}|' -f $x.n) + $x.t
+      while ($s.Length -gt $W) { $rows.Add($s.Substring(0, $W)); $s = '    +' + $s.Substring($W) }
+      $cur = $s
+    }
+    if ($null -ne $cur) { $rows.Add($cur) }
+    return , $rows
+  }
+  function Get-NonBlank([string]$Text) { return @($Text -split "`n" | Where-Object { $_.Trim() }).Count }
+
+  # ---- Build the list of items for this part: Kind (header word), Name, Mode (code/vf/text/xml), Text, Note ----
+  $sel = New-Object Collections.Generic.List[object]
+  function Add-Sel($Kind, $Name, $Mode, $Text, $Note) { $sel.Add([pscustomobject]@{ Kind = $Kind; Name = $Name; Mode = $Mode; Text = $Text; Note = $Note }) }
+
+  if ($Part -eq 'MAIL') {
+    foreach ($r in @($rem | Where-Object Kind -eq 'emailService' | Sort-Object Name)) {
+      $f = @(Get-ChildItem (Join-Path $root 'emailservices') -File | Where-Object { $_.Name -like "$($r.Name).*" } | Select-Object -First 1)
+      if ($f.Count) { Add-Sel 'emailService' $r.Name 'xml' ([IO.File]::ReadAllText($f[0].FullName)) $r.Note }
+    }
+    foreach ($r in @($rem | Where-Object Kind -eq 'emailTemplate' | Sort-Object Name)) {
+      $body = Join-Path $root ("email\" + ($r.Name -replace '/', '\') + '.email')
+      if (-not (Test-Path $body)) { continue }
+      $meta = "$body-meta.xml"
+      if (Test-Path $meta) { Add-Sel 'templateSettings' $r.Name 'xml' ([IO.File]::ReadAllText($meta)) $r.Why }
+      $mode = $(if ($r.Note -eq 'text') { 'text' } else { 'vf' })
+      Add-Sel "template-$($r.Note)" $r.Name $mode ([IO.File]::ReadAllText($body)) $r.Why
+    }
+  }
+  elseif ($Part -eq 'LABELS') {
+    $lf = @(Get-ChildItem (Join-Path $root 'labels') -File | Select-Object -First 1)
+    $want = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($r in @($rem | Where-Object Kind -eq 'label')) { [void]$want.Add($r.Name) }
+    $lx = [IO.File]::ReadAllText($lf[0].FullName)
+    $lines = New-Object Collections.Generic.List[string]
+    foreach ($m in [regex]::Matches($lx, '<labels>([\s\S]*?)</labels>')) {
+      $blk = $m.Groups[1].Value
+      $ln = [regex]::Match($blk, '<fullName>([^<]+)</fullName>').Groups[1].Value
+      if (-not $want.Contains($ln)) { continue }
+      $val = [Net.WebUtility]::HtmlDecode([regex]::Match($blk, '<value>([\s\S]*?)</value>').Groups[1].Value) -replace '\s+', ' '
+      $lines.Add("$ln = $val")
+    }
+    Add-Sel 'labels' "used by our files ($($lines.Count))" 'text' (($lines | Sort-Object) -join "`n") ''
+  }
+  elseif ($Part -eq 'JS') {
+    $rxLib = '(?i)jquery|bootstrap|select2|moment|datatable|datepicker|font|slds|angular|lodash|chart|knockout|underscore|popper|xlsx|jszip|sheet|filesaver|pdf|polyfill|\.min\.'
+    foreach ($r in @($rem | Where-Object Kind -eq 'staticJs' | Sort-Object Name)) {
+      $p = Join-Path $root ("staticresources\" + ($r.Name -replace '/', '\'))
+      if (Test-Path $p) { Add-Sel 'js' $r.Name 'code' ([IO.File]::ReadAllText($p)) $r.Why }
+    }
+    # Zipped resources stored as .bin / .zip / .resource: open read-only in memory and take the non-library .js files.
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $codeAll = (@($idx | ForEach-Object { [IO.File]::ReadAllText((Join-Path $root $_.RelPath)) }) -join "`n")
+    $resUsed = @([regex]::Matches($codeAll, '\$Resource\.(\w+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    foreach ($res in $resUsed) {
+      if (Test-Path (Join-Path $root "staticresources\$res") -PathType Container) { continue }
+      $zf = @(Get-ChildItem (Join-Path $root 'staticresources') -File -Filter "$res.*" | Where-Object { $_.Extension -in '.bin', '.zip', '.resource' } | Select-Object -First 1)
+      if (-not $zf.Count) { continue }
+      $zip = $null
+      try { $zip = [IO.Compression.ZipFile]::OpenRead($zf[0].FullName) } catch { Add-Sel 'note' "$res (not a zip, skipped)" 'text' '' ''; continue }
+      try {
+        foreach ($en in @($zip.Entries | Where-Object { $_.FullName -match '\.js$' -and $_.FullName -notmatch $rxLib } | Sort-Object FullName)) {
+          $sr = New-Object IO.StreamReader($en.Open()); $txt = $sr.ReadToEnd(); $sr.Dispose()
+          Add-Sel 'js' "$res/$($en.FullName)" 'code' $txt 'zipped resource'
+        }
+      } finally { $zip.Dispose() }
+    }
+  }
+  elseif ($Part -eq 'ROS') {
+    $names = @('BMCRF_ROSViewInvoicesController', 'BMCRF_ROSHeader', 'BMCRF_ROSFooter', 'SitePoweredBy')
+    if ($RosAll) { $names += 'BMCRF_ROSAdminConfig', 'BMCRF_ROSInvoiceDetails' }
+    foreach ($nm in $names) {
+      foreach ($d in @(@{ k = 'class'; d = 'classes'; e = '.cls'; m = 'code' }, @{ k = 'page'; d = 'pages'; e = '.page'; m = 'vf' }, @{ k = 'component'; d = 'components'; e = '.component'; m = 'vf' })) {
+        $p = Join-Path $root "$($d.d)\$nm$($d.e)"
+        if (Test-Path $p) { Add-Sel $d.k $nm $d.m ([IO.File]::ReadAllText($p)) 'called by shared page' }
+      }
+    }
+  }
+  else { "Unknown Part '$Part'. Use MAIL, LABELS, JS or ROS."; return }
+  if (-not $sel.Count) { "Nothing found for Part '$Part'."; return }
+
+  Write-Host "Building $Part from $($sel.Count) items, page = $PageRows rows x $W chars..."
+  $all = New-Object Collections.Generic.List[object]
+  $toc = @()
+  foreach ($it in $sel) {
+    $cl = Get-CompactLines $it.Text $it.Mode
+    $first = [int][math]::Floor($all.Count / $PageRows) + 1
+    $before = $all.Count
+    $all.Add([pscustomobject]@{ t = ('=== {0} {1}  ({2} lines, {3} kept) ===' -f $it.Kind, $it.Name, (Get-NonBlank $it.Text), $cl.Count); f = $it.Name; h = $true })
+    foreach ($row in (Get-Rows $cl)) { $all.Add([pscustomobject]@{ t = $row; f = $it.Name; h = $false }) }
+    $toc += [pscustomobject]@{ Kind = $it.Kind; Name = $it.Name; Kept = $cl.Count; Page = $first; Pages = [math]::Round(($all.Count - $before) / $PageRows, 1); Note = $it.Note }
+  }
+  $pages = [int][math]::Ceiling($all.Count / $PageRows)
+  $save = New-Object Collections.Generic.List[string]
+  for ($p = 1; $p -le $pages; $p++) {
+    $save.Add("##### REMAINING $Part page $p/$pages")
+    for ($j = ($p - 1) * $PageRows; $j -lt [math]::Min($p * $PageRows, $all.Count); $j++) { $save.Add($all[$j].t) }
+  }
+  $txtFile = Join-Path $outDir "REMAINING-$Part.txt"
+  [IO.File]::WriteAllLines($txtFile, $save, (New-Object Text.UTF8Encoding $false))
+
+  $i = 0
+  while ($true) {
+    Clear-Host
+    if ($i -eq 0) {
+      Write-Host "REMAINING $($Part): $($sel.Count) items, $pages pages of $PageRows rows x $W chars. Saved: $txtFile" -ForegroundColor Cyan
+      Write-Host (($toc | Format-Table -AutoSize | Out-String -Width $W).Trim())
+    }
+    else {
+      $s0 = ($i - 1) * $PageRows
+      Write-Host ("##### REMAINING {0}  page {1}/{2}  item: {3}" -f $Part, $i, $pages, $all[$s0].f) -ForegroundColor Cyan
+      for ($j = $s0; $j -lt [math]::Min($s0 + $PageRows, $all.Count); $j++) {
+        if ($all[$j].h) { Write-Host $all[$j].t -ForegroundColor Cyan } else { Write-Host $all[$j].t }
+      }
+    }
+    $ans = Read-Host "[REMAINING $Part] page $i/$pages   Enter=next  b=back  number=go to  q=quit"
+    if ($ans -eq 'q') { break }
+    if ($ans -eq 'b') { $i = [math]::Max(0, $i - 1); continue }
+    $num = 0
+    if ([int]::TryParse($ans, [ref]$num)) { $i = [math]::Min([math]::Max(0, $num), $pages); continue }
+    if ($i -lt $pages) { $i++ }
+  }
+  "Closed. The pages are also in $txtFile"
+}
