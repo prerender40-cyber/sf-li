@@ -1,0 +1,154 @@
+# Analysis 28 (master data): every picklist of every relevant object, IN FULL, from the Salesforce metadata,
+# to cross-check the manually built LATAM master data (latam-db). Same lean page format as scripts 22/26/27.
+# Relevant objects (the reason is shown on page 0):
+#   name  = custom object named for our apps (BMCRF_GP_*, GP_*, SJO_*, ROSPBU_*, BMCRF_ROSPBU_*, BMCRF_SJO_*);
+#   code  = object used by our 92 code files (code-review\code-index.csv) or by a flow on our objects;
+#   child = object with a lookup / master-detail to BMCRF_GP_Invoice__c, SJO_Invoice__c or ROSPBU_Invoice__c.
+# Items shown (full XML, only indentation / blank lines / <?xml?> dropped; leaf <tag>v</tag> -> "tag: v"):
+#   picklist       = every Picklist / MultiselectPicklist field: all values (fullName, label, default, isActive),
+#                    restricted flag, valueSetName (global value set), controllingField + valueSettings (dependencies);
+#   recordType     = every record type of those objects (its picklistValues = options allowed per record type);
+#   globalValueSet = every global value set used by those picklists.
+# Page 0 = object summary. Keys: Enter = next, b = back, number = go to, q = quit.
+# Also writes code-review\picklist-index.csv (one row per picklist field) and SETTINGS-PICKLISTS.txt (all pages).
+# Read-only on force-app, no Salesforce calls. Before running: maximize the PowerShell window.
+& {
+  $ErrorActionPreference = 'Stop'
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  Set-Location 'C:\Users\r488423\sf-work-compact\sf-export'
+  $root = (Resolve-Path 'force-app\main\default').Path
+  $outDir = 'C:\Users\r488423\sf-work-compact\code-review'
+  $idx = @(Import-Csv (Join-Path $outDir 'code-index.csv'))
+  $W = 150; $H = 50
+  try { $ws = $Host.UI.RawUI.WindowSize; if ($ws.Width -ge 60 -and $ws.Height -ge 20) { $W = $ws.Width - 1; $H = $ws.Height } } catch { }
+  $PageRows = $H - 3
+  $sep = [string][char]0xA6
+  $invObjs = @('BMCRF_GP_Invoice__c', 'SJO_Invoice__c', 'ROSPBU_Invoice__c')
+  $rxAppObj = '^(BMCRF_GP_|GP_|SJO_|ROSPBU_|BMCRF_ROSPBU_|BMCRF_SJO_)\w*__c$'
+
+  $rxLeaf = New-Object regex '^<(\w+)>(.*)</\1>$'
+  function Get-CompactLines([string]$Text) {
+    $out = New-Object Collections.Generic.List[object]
+    $n = 0
+    foreach ($l in ($Text -split "`n")) {
+      $n++
+      $t = ($l -replace '\s+', ' ').Trim()
+      if (-not $t -or $t -match '^<\?xml') { continue }
+      $lm = $rxLeaf.Match($t); if ($lm.Success) { $t = $lm.Groups[1].Value + ': ' + [Net.WebUtility]::HtmlDecode($lm.Groups[2].Value) }
+      $out.Add([pscustomobject]@{ n = $n; t = $t })
+    }
+    return , $out
+  }
+  function Get-Rows($Lines) {
+    $rows = New-Object Collections.Generic.List[string]
+    $cur = $null
+    foreach ($x in $Lines) {
+      if ($null -ne $cur -and $cur.Length + 1 + $x.t.Length -le $W) { $cur = $cur + $sep + $x.t; continue }
+      if ($null -ne $cur) { $rows.Add($cur) }
+      $s = ('{0,4}|' -f $x.n) + $x.t
+      while ($s.Length -gt $W) { $rows.Add($s.Substring(0, $W)); $s = '    +' + $s.Substring($W) }
+      $cur = $s
+    }
+    if ($null -ne $cur) { $rows.Add($cur) }
+    return , $rows
+  }
+  function Get-NonBlank([string]$Text) { return @($Text -split "`n" | Where-Object { $_.Trim() }).Count }
+  function Get-Tag([string]$Text, [string]$Tag) { $m = [regex]::Match($Text, "<$Tag>([^<]*)</$Tag>"); if ($m.Success) { return $m.Groups[1].Value } else { return '' } }
+
+  # ---- 1. Relevant objects ----
+  $objDir = Join-Path $root 'objects'
+  $allObjs = @{}; foreach ($d in @(Get-ChildItem $objDir -Directory)) { $allObjs[$d.Name] = $d.FullName }
+  $why = [ordered]@{}
+  function Add-Why($o, $r) { if (-not $allObjs.ContainsKey($o)) { return }; if (-not $why.Contains($o)) { $why[$o] = @() }; if ($why[$o] -notcontains $r) { $why[$o] += $r } }
+  foreach ($o in $allObjs.Keys) { if ($o -match $rxAppObj) { Add-Why $o 'name' } }
+  $text = New-Object Text.StringBuilder
+  foreach ($r in $idx) { [void]$text.AppendLine([IO.File]::ReadAllText((Join-Path $root $r.RelPath))) }
+  foreach ($f in @(Get-ChildItem (Join-Path $root 'flows') -File -Filter *.flow-meta.xml -ErrorAction SilentlyContinue)) {
+    $x = [IO.File]::ReadAllText($f.FullName); if ($x -match '(?i)\b(BMCRF_GP_Invoice__c|SJO_Invoice__c|ROSPBU_Invoice__c|ROSPBU_Configuration_Data__c|SJO_Configuration_Data__c)\b') { [void]$text.AppendLine($x) } }
+  $codeAll = $text.ToString()
+  $tokens = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+  foreach ($m in [regex]::Matches($codeAll, '\b\w+__c\b')) { [void]$tokens.Add($m.Value) }
+  foreach ($o in @($allObjs.Keys)) { if ($tokens.Contains($o)) { Add-Why $o 'code' } }
+  foreach ($o in @($allObjs.Keys)) {
+    $fd = Join-Path $allObjs[$o] 'fields'; if (-not (Test-Path $fd)) { continue }
+    if (@(Select-String -Path "$fd\*.field-meta.xml" -Pattern '<referenceTo>(BMCRF_GP_Invoice__c|SJO_Invoice__c|ROSPBU_Invoice__c)</referenceTo>' -List -ErrorAction SilentlyContinue).Count) { Add-Why $o 'child' }
+  }
+
+  # ---- 2. Picklists, record types, global value sets ----
+  $sel = New-Object Collections.Generic.List[object]
+  $csv = New-Object Collections.Generic.List[object]
+  $gvs = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+  $sum = @()
+  foreach ($o in @($why.Keys | Sort-Object)) {
+    $nPl = 0; $nVal = 0; $nDep = 0; $nRt = 0; $before = $sel.Count
+    foreach ($f in @(Get-ChildItem (Join-Path $allObjs[$o] 'fields') -File -Filter *.field-meta.xml -ErrorAction SilentlyContinue | Sort-Object Name)) {
+      $x = [IO.File]::ReadAllText($f.FullName)
+      $type = Get-Tag $x 'type'
+      if ($type -ne 'Picklist' -and $type -ne 'MultiselectPicklist') { continue }
+      $fname = $f.Name -replace '\.field-meta\.xml$', ''
+      $vals = [regex]::Matches($x, '<value>\s*<fullName>').Count
+      $ctl = Get-Tag $x 'controllingField'; $vsn = Get-Tag $x 'valueSetName'
+      if ($vsn) { [void]$gvs.Add($vsn) }
+      $nPl++; $nVal += $vals; if ($ctl) { $nDep++ }
+      $sel.Add([pscustomobject]@{ Kind = 'picklist'; Name = "$o.$fname"; Text = $x; Note = "$type values=$vals" + $(if ($ctl) { " controlledBy=$ctl" } else { '' }) + $(if ($vsn) { " globalSet=$vsn" } else { '' }) })
+      $csv.Add([pscustomobject]@{ Object = $o; Field = $fname; Type = $type; Label = (Get-Tag $x 'label'); Values = $vals; Restricted = (Get-Tag $x 'restricted'); ControllingField = $ctl; ValueSetName = $vsn; DependencyRows = [regex]::Matches($x, '<valueSettings>').Count })
+    }
+    foreach ($f in @(Get-ChildItem (Join-Path $allObjs[$o] 'recordTypes') -File -Filter *.recordType-meta.xml -ErrorAction SilentlyContinue | Sort-Object Name)) {
+      $x = [IO.File]::ReadAllText($f.FullName); $nRt++
+      $sel.Add([pscustomobject]@{ Kind = 'recordType'; Name = "$o.$($f.Name -replace '\.recordType-meta\.xml$','')"; Text = $x; Note = 'active=' + (Get-Tag $x 'active') })
+    }
+    $sum += [pscustomobject]@{ Object = $o; Why = ($why[$o] -join '+'); Picklists = $nPl; Values = $nVal; Dependent = $nDep; RecordTypes = $nRt; Items = ($sel.Count - $before) }
+  }
+  foreach ($g in @($gvs | Sort-Object)) {
+    $gp = Join-Path $root "globalValueSets\$g.globalValueSet-meta.xml"
+    if (Test-Path $gp) { $sel.Add([pscustomobject]@{ Kind = 'globalValueSet'; Name = $g; Text = [IO.File]::ReadAllText($gp); Note = '' }) }
+    else { $sel.Add([pscustomobject]@{ Kind = 'note'; Name = "$g (global value set not in the download)"; Text = ''; Note = '' }) }
+  }
+  $csv | Export-Csv (Join-Path $outDir 'picklist-index.csv') -NoTypeInformation -Encoding UTF8
+  if (-not $sel.Count) { 'No picklists found.'; return }
+
+  Write-Host "Building PICKLISTS from $($sel.Count) items, page = $PageRows rows x $W chars..."
+  $all = New-Object Collections.Generic.List[object]
+  foreach ($it in $sel) {
+    $cl = Get-CompactLines $it.Text
+    $all.Add([pscustomobject]@{ t = ('=== {0} {1}  ({2} lines, {3} kept) ===' -f $it.Kind, $it.Name, (Get-NonBlank $it.Text), $cl.Count); f = $it.Name; h = $true })
+    foreach ($row in (Get-Rows $cl)) { $all.Add([pscustomobject]@{ t = $row; f = $it.Name; h = $false }) }
+  }
+  $pages = [int][math]::Ceiling($all.Count / $PageRows)
+  # start page per object for page 0
+  $firstPage = @{}; for ($j = 0; $j -lt $all.Count; $j++) { if ($all[$j].h) { $o = ($all[$j].f -split '\.')[0]; if (-not $firstPage.ContainsKey($o)) { $firstPage[$o] = [int][math]::Floor($j / $PageRows) + 1 } } }
+  foreach ($s in $sum) { $s | Add-Member -NotePropertyName Page -NotePropertyValue $(if ($firstPage.ContainsKey($s.Object)) { $firstPage[$s.Object] } else { '-' }) }
+  $save = New-Object Collections.Generic.List[string]
+  for ($p = 1; $p -le $pages; $p++) {
+    $save.Add("##### SETTINGS PICKLISTS page $p/$pages")
+    for ($j = ($p - 1) * $PageRows; $j -lt [math]::Min($p * $PageRows, $all.Count); $j++) { $save.Add($all[$j].t) }
+  }
+  $txtFile = Join-Path $outDir 'SETTINGS-PICKLISTS.txt'
+  [IO.File]::WriteAllLines($txtFile, $save, (New-Object Text.UTF8Encoding $false))
+
+  $i = 0
+  while ($true) {
+    Clear-Host
+    if ($i -eq 0) {
+      Write-Host ("PICKLISTS: {0} objects, {1} picklist fields, {2} values, {3} dependent, {4} record types, {5} global sets; {6} items, {7} pages of {8} rows x {9} chars." -f `
+          $sum.Count, ($sum | Measure-Object Picklists -Sum).Sum, ($sum | Measure-Object Values -Sum).Sum, ($sum | Measure-Object Dependent -Sum).Sum,
+        ($sum | Measure-Object RecordTypes -Sum).Sum, $gvs.Count, $sel.Count, $pages, $PageRows, $W) -ForegroundColor Cyan
+      Write-Host (($sum | Select-Object Object, Why, Picklists, Values, Dependent, RecordTypes, Page | Format-Table -AutoSize | Out-String -Width $W).Trim())
+      Write-Host "Saved: $txtFile and $(Join-Path $outDir 'picklist-index.csv')" -ForegroundColor Cyan
+    }
+    else {
+      $s0 = ($i - 1) * $PageRows
+      Write-Host ("##### SETTINGS PICKLISTS  page {0}/{1}  item: {2}" -f $i, $pages, $all[$s0].f) -ForegroundColor Cyan
+      for ($j = $s0; $j -lt [math]::Min($s0 + $PageRows, $all.Count); $j++) {
+        if ($all[$j].h) { Write-Host $all[$j].t -ForegroundColor Cyan } else { Write-Host $all[$j].t }
+      }
+    }
+    $ans = Read-Host "[SETTINGS PICKLISTS] page $i/$pages   Enter=next  b=back  number=go to  q=quit"
+    if ($ans -eq 'q') { break }
+    if ($ans -eq 'b') { $i = [math]::Max(0, $i - 1); continue }
+    $num = 0
+    if ([int]::TryParse($ans, [ref]$num)) { $i = [math]::Min([math]::Max(0, $num), $pages); continue }
+    if ($i -lt $pages) { $i++ }
+  }
+  "Closed. The pages are also in $txtFile"
+}
