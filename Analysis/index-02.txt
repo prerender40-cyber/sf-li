@@ -1,0 +1,207 @@
+# Analysis 23 (code reading, step 3): index of the REMAINING code-like items for GP / SJO / ROSPBU.
+# Prints NO content (no template text, no label values, no code), only names, counts and estimated screenshots.
+# Covers: e-mail templates, e-mail services, custom labels, static-resource JS used by our pages,
+# BMCRF_ROSViewInvoicesController + 2nd-hop files of the shared page, and (for sizing the later step) flows,
+# workflow rules / alerts, validation rules, formula fields and custom settings used by our code.
+# Works in the copy sf-work-compact. Uses code-review\code-index.csv from script 21 (the 92 files already read).
+# Writes code-review\remaining-index.csv (one row per item) for the next script. Read-only, local files only,
+# no Salesforce calls.
+# Before running: maximize the PowerShell window (the summary is about one screen).
+& {
+  $ErrorActionPreference = 'Stop'
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  Set-Location 'C:\Users\r488423\sf-work-compact\sf-export'
+  $started = Get-Date
+  $root = (Resolve-Path 'force-app\main\default').Path
+  $outDir = 'C:\Users\r488423\sf-work-compact\code-review'
+  $idx = @(Import-Csv (Join-Path $outDir 'code-index.csv'))
+  $ScrW = 220; $ScrRows = 66   # one screenshot = 66 rows of about 220 characters (script 22 lean view)
+  $rxApp = '(?i)rospbu|sjo|(^|_|[a-z])GP([A-Z_]|$)'
+  $items = New-Object Collections.Generic.List[object]
+  function Add-Item($Kind, $Name, $Apps, $Why, $Lines, $Note) {
+    $items.Add([pscustomobject]@{ Kind = $Kind; Name = $Name; Apps = $Apps; Why = $Why; Lines = [int]$Lines
+        Screens = [math]::Round([int]$Lines / $ScrRows, 1); Note = $Note })
+  }
+  function Get-LineCount([string]$Path) {
+    $n = 0; foreach ($l in [IO.File]::ReadAllLines($Path)) { if ($l.Trim()) { $n++ } }; return $n
+  }
+  function Get-NameApps([string]$N) {
+    $a = @()
+    if ($N -match '(?i)rospbu') { $a += 'ROSPBU' }
+    if ($N -match '(?i)sjo') { $a += 'SJO' }
+    if ($N -cmatch '(^|_|[a-z])GP([A-Z_]|$)') { $a += 'GP' }
+    return ($a -join '+')
+  }
+
+  # Text of the 92 files already read (to find what they reference).
+  $readText = New-Object Text.StringBuilder
+  foreach ($r in $idx) { [void]$readText.AppendLine([IO.File]::ReadAllText((Join-Path $root $r.RelPath))) }
+  $codeAll = $readText.ToString()
+  "Already read: $($idx.Count) files.  Folder: $root"
+
+  # ---- 1. E-mail templates ----
+  $emailDir = Join-Path $root 'email'
+  $tplRefs = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+  foreach ($f in @(Get-ChildItem $root -Recurse -File -Include *.flow-meta.xml, *.workflow-meta.xml -ErrorAction SilentlyContinue)) {
+    foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f.FullName), '<template>([^<]+)</template>')) { [void]$tplRefs.Add(($m.Groups[1].Value -split '/')[-1]) }
+  }
+  $tplTotal = 0; $tplKept = 0; $tplLines = 0; $tplTypes = @{}
+  if (Test-Path $emailDir) {
+    foreach ($t in @(Get-ChildItem $emailDir -Recurse -File -Filter *.email)) {
+      $tplTotal++
+      $nm = $t.BaseName; $folder = $t.Directory.Name
+      $meta = "$($t.FullName)-meta.xml"; $type = '?'
+      if (Test-Path $meta) { $mt = [regex]::Match([IO.File]::ReadAllText($meta), '<type>([^<]+)</type>'); if ($mt.Success) { $type = $mt.Groups[1].Value } }
+      $apps = Get-NameApps "$folder $nm"
+      $why = @()
+      if ($apps) { $why += 'name' }
+      if ($tplRefs.Contains($nm)) { $why += 'flow/workflow' }
+      if ($codeAll -match [regex]::Escape($nm)) { $why += 'code' }
+      if (-not $why.Count) { continue }
+      $tplKept++; $ln = Get-LineCount $t.FullName; $tplLines += $ln; $tplTypes[$type] = 1 + [int]$tplTypes[$type]
+      Add-Item 'emailTemplate' "$folder/$nm" $apps ($why -join '+') $ln $type
+    }
+  }
+  "--- 1. E-mail templates: $tplTotal on disk, $tplKept for our apps, $tplLines body lines (~$([math]::Ceiling($tplLines / $ScrRows)) screens)"
+  '   types: ' + (($tplTypes.Keys | Sort-Object | ForEach-Object { "$_ $($tplTypes[$_])" }) -join ', ')
+  $byFolder = @($items | Where-Object Kind -eq 'emailTemplate' | Group-Object { ($_.Name -split '/')[0] } | Sort-Object Count -Descending)
+  '   folders: ' + (($byFolder | ForEach-Object { "$($_.Name) $($_.Count)" }) -join '; ')
+
+  # ---- 2. E-mail services ----
+  $esDir = Join-Path $root 'emailservices'
+  $esRows = @()
+  if (Test-Path $esDir) {
+    foreach ($e in @(Get-ChildItem $esDir -File -Filter *.xml)) {
+      $x = [IO.File]::ReadAllText($e.FullName)
+      $cls = [regex]::Match($x, '<apexClass>([^<]+)</apexClass>').Groups[1].Value
+      $act = [regex]::Match($x, '<isActive>([^<]+)</isActive>').Groups[1].Value
+      $nAddr = [regex]::Matches($x, '<emailServicesAddresses>').Count
+      $nm = $e.Name -replace '\.xml-meta\.xml$|\.xml$', ''
+      $apps = Get-NameApps "$nm $cls"
+      $ours = ($apps -or @($idx | Where-Object { $_.Name -eq $cls }).Count)
+      $esRows += '{0} -> {1} (active {2}, {3} addr){4}' -f $nm, $cls, $act, $nAddr, $(if ($ours) { ' *' } else { '' })
+      if ($ours) { Add-Item 'emailService' $nm $apps 'handler' (Get-LineCount $e.FullName) "$cls active=$act addr=$nAddr" }
+    }
+  }
+  "--- 2. E-mail services: $($esRows.Count) on disk (* = ours)"
+  if ($esRows) { '   ' + ($esRows -join '; ') }
+
+  # ---- 3. Custom labels ----
+  $lblFile = @(Get-ChildItem (Join-Path $root 'labels') -File -ErrorAction SilentlyContinue | Select-Object -First 1)
+  $lblAll = 0; $lblUsed = @(); $lblNamed = 0
+  if ($lblFile.Count) {
+    $lx = [IO.File]::ReadAllText($lblFile[0].FullName)
+    $names = @([regex]::Matches($lx, '<labels>\s*<fullName>([^<]+)</fullName>') | ForEach-Object { $_.Groups[1].Value })
+    $lblAll = $names.Count
+    $refd = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($m in [regex]::Matches($codeAll, '(?i)(\$Label|System\.Label|\bLabel)\.(\w+)')) { [void]$refd.Add($m.Groups[2].Value) }
+    foreach ($n in $names) {
+      $a = Get-NameApps $n
+      if ($a) { $lblNamed++ }
+      if ($refd.Contains($n)) { $lblUsed += $n; Add-Item 'label' $n $a 'code' 1 '' }
+    }
+  }
+  "--- 3. Custom labels: $lblAll in the org, $lblNamed named GP/SJO/ROSPBU, $($lblUsed.Count) used by our 92 files (~$([math]::Ceiling($lblUsed.Count / $ScrRows)) screens)"
+
+  # ---- 4. Static resources used by our pages: JS files ----
+  $srDir = Join-Path $root 'staticresources'
+  $resUsed = @([regex]::Matches($codeAll, '\$Resource\.(\w+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+  $pathUsed = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+  foreach ($m in [regex]::Matches($codeAll, "URLFOR\(\s*\`$Resource\.(\w+)\s*,\s*'([^']+)'")) { [void]$pathUsed.Add("$($m.Groups[1].Value)/$($m.Groups[2].Value)") }
+  $rxLib = '(?i)jquery|bootstrap|select2|moment|datatable|datepicker|font|slds|angular|lodash|chart|knockout|underscore|popper|xlsx|jszip|sheet|filesaver|pdf|polyfill|\.min\.'
+  $srOut = @()
+  foreach ($res in $resUsed) {
+    $p = Join-Path $srDir $res
+    if (-not (Test-Path $p -PathType Container)) {
+      # single-file resource, e.g. BMCRF_SJOPortal.js or a zip that was not unpacked
+      $single = @(Get-ChildItem $srDir -File -Filter "$res.*" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '-meta\.xml$' })
+      if (-not $single.Count) { $srOut += "$res (not on disk)"; continue }
+      $sf1 = $single[0]
+      if ($sf1.Extension -eq '.js' -and $res -notmatch $rxLib) {
+        $ln = Get-LineCount $sf1.FullName
+        Add-Item 'staticJs' $sf1.Name (Get-NameApps $res) 'single file' $ln ''
+        $srOut += '{0}: single js file ({1} lines)' -f $res, $ln
+      } else { $srOut += '{0}: single {1} file{2}' -f $res, $sf1.Extension, $(if ($res -match $rxLib) { ' [lib]' } else { '' }) }
+      continue
+    }
+    $own = 0; $ownLines = 0; $libs = 0
+    foreach ($js in @(Get-ChildItem $p -Recurse -File -Include *.js)) {
+      $rel = $js.FullName.Substring($p.Length + 1) -replace '\\', '/'
+      $isLib = $rel -match $rxLib
+      $isUsed = $pathUsed.Contains("$res/$rel")
+      if ($isLib) { $libs++; continue }
+      $ln = Get-LineCount $js.FullName; $own++; $ownLines += $ln
+      Add-Item 'staticJs' "$res/$rel" (Get-NameApps $res) $(if ($isUsed) { 'referenced' } else { 'in used resource' }) $ln ''
+    }
+    $srOut += '{0}: own js {1} ({2} lines), libraries {3}' -f $res, $own, $ownLines, $libs
+  }
+  "--- 4. Static resources used by our pages: $($resUsed.Count)"
+  foreach ($s in $srOut) { "   $s" }
+
+  # ---- 5. Shared Apex/VF not yet read: ROSViewInvoicesController + what the shared page calls ----
+  $readNames = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+  foreach ($r in $idx) { [void]$readNames.Add($r.Name) }
+  $cands = @{}
+  foreach ($d in @(@{ k = 'class'; d = 'classes'; f = '*.cls' }, @{ k = 'page'; d = 'pages'; f = '*.page' }, @{ k = 'component'; d = 'components'; f = '*.component' })) {
+    foreach ($fi in @(Get-ChildItem (Join-Path $root $d.d) -Filter $d.f -File -ErrorAction SilentlyContinue)) { $cands[$fi.BaseName] = @{ k = $d.k; p = $fi.FullName } }
+  }
+  $shared = @($idx | Where-Object { $_.Basis -eq 'shared' })
+  $hop = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+  foreach ($s in $shared) {
+    $st = [IO.File]::ReadAllText((Join-Path $root $s.RelPath))
+    foreach ($m in [regex]::Matches($st, '\b[A-Za-z]\w*\b')) { if ($cands.ContainsKey($m.Value) -and -not $readNames.Contains($m.Value)) { [void]$hop.Add($m.Value) } }
+  }
+  "--- 5. Called by the shared page(s), not read yet: $($hop.Count)"
+  $hopOut = @()
+  foreach ($h in @($hop | Sort-Object)) {
+    $c = $cands[$h]; $txt = [IO.File]::ReadAllText($c.p)
+    if ($c.k -eq 'class' -and $txt -match '(?i)@isTest\b|\btestMethod\b') { continue }
+    $ln = Get-LineCount $c.p
+    Add-Item $c.k $h (Get-NameApps $h) 'called by shared page' $ln ''
+    $hopOut += "$($c.k) $h ($ln)"
+  }
+  if ($hopOut) { '   ' + ($hopOut -join '; ') }
+
+  # ---- 6. For sizing the later step: flows, workflows, validation rules, formula fields, custom settings ----
+  $objs = @('BMCRF_GP_Invoice__c', 'SJO_Invoice__c', 'ROSPBU_Invoice__c', 'BMCRF_GP_CCPP__c', 'BMCRF_GP_PONumber__c',
+    'BMCRF_GP_PO_Entry_Imputation_Table__c', 'SJO_Code_Table__c', 'ROSPBU_Code_Table__c', 'SJO_Configuration_Data__c', 'ROSPBU_Configuration_Data__c')
+  $rxObjs = '(?i)\b(' + (($objs | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\b'
+  $fl = 0; $flLines = 0; $flActive = 0
+  foreach ($f in @(Get-ChildItem (Join-Path $root 'flows') -File -Filter *.flow-meta.xml -ErrorAction SilentlyContinue)) {
+    $x = [IO.File]::ReadAllText($f.FullName)
+    if ($x -notmatch $rxObjs -and -not (Get-NameApps $f.Name)) { continue }
+    $fl++; $ln = Get-LineCount $f.FullName; $flLines += $ln
+    $stat = [regex]::Match($x, '<status>([^<]+)</status>').Groups[1].Value; if ($stat -eq 'Active') { $flActive++ }
+    Add-Item 'flow' ($f.Name -replace '\.flow-meta\.xml$', '') (Get-NameApps $f.Name) 'object' $ln $stat
+  }
+  "--- 6. Later step (settings with logic), sizes only:"
+  "   flows on our objects: $fl ($flActive active, $flLines xml lines)"
+  $wfOut = @()
+  foreach ($o in $objs) {
+    $wf = Join-Path $root "workflows\$o.workflow-meta.xml"
+    $vrDir = Join-Path $root "objects\$o\validationRules"; $fdDir = Join-Path $root "objects\$o\fields"
+    $nVr = @(Get-ChildItem $vrDir -File -ErrorAction SilentlyContinue).Count
+    $nFx = @(Get-ChildItem $fdDir -File -ErrorAction SilentlyContinue | Where-Object { (Select-String -Path $_.FullName -Pattern '<formula>' -Quiet) }).Count
+    $wr = 0; $wa = 0; $wu = 0
+    if (Test-Path $wf) { $x = [IO.File]::ReadAllText($wf); $wr = [regex]::Matches($x, '<rules>').Count; $wa = [regex]::Matches($x, '<alerts>').Count; $wu = [regex]::Matches($x, '<fieldUpdates>').Count }
+    if ($nVr + $nFx + $wr + $wa + $wu) {
+      $wfOut += '{0}: VR {1}, formula {2}, wf rules {3}, alerts {4}, field upd {5}' -f ($o -replace '__c$', ''), $nVr, $nFx, $wr, $wa, $wu
+      Add-Item 'objectLogic' $o (Get-NameApps $o) 'object' ($nVr + $nFx + $wr + $wa + $wu) "VR=$nVr formula=$nFx rules=$wr alerts=$wa fieldUpdates=$wu"
+    }
+  }
+  foreach ($w in $wfOut) { "   $w" }
+  $setUsed = @([regex]::Matches($codeAll, '(?i)\$Setup\.(\w+__c)|\b(\w+__c)\.(getInstance|getValues|getOrgDefaults|getAll)\b') |
+      ForEach-Object { if ($_.Groups[1].Value) { $_.Groups[1].Value } else { $_.Groups[2].Value } } | Sort-Object -Unique)
+  "   custom settings used by our code: $($setUsed.Count)" + $(if ($setUsed) { ' (' + ($setUsed -join ', ') + ')' } else { '' })
+  foreach ($s in $setUsed) { Add-Item 'customSetting' $s (Get-NameApps $s) 'code' 0 '' }
+
+  # ---- Summary ----
+  '--- Estimated screenshots for the code-like items (1-5) ---'
+  $sum = @($items | Where-Object { $_.Kind -notin 'flow', 'objectLogic', 'customSetting' } | Group-Object Kind | ForEach-Object {
+      [pscustomobject]@{ Kind = $_.Name; Items = $_.Count; Lines = ($_.Group | Measure-Object Lines -Sum).Sum
+        Screens = [math]::Ceiling((($_.Group | Measure-Object Lines -Sum).Sum) / $ScrRows) } })
+  ($sum | Format-Table -AutoSize | Out-String -Width 200).TrimEnd()
+  $items | Sort-Object Kind, Name | Export-Csv (Join-Path $outDir 'remaining-index.csv') -NoTypeInformation -Encoding UTF8
+  "Saved: $outDir\remaining-index.csv   ($([int]((Get-Date) - $started).TotalSeconds) s)"
+  'Send a screenshot of this window.'
+}
