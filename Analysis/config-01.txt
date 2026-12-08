@@ -77,6 +77,15 @@
     return $s.Trim()
   }
   function Test-True($Value) { return ("$Value" -eq 'true' -or "$Value" -eq 'True' -or "$Value" -eq '1') }
+  # sf CLI: its "update available" warning goes to stderr, which PowerShell 5.1 turns into a terminating error under
+  # ErrorActionPreference = Stop. Skip the version check and run sf with Continue, discarding stderr.
+  $env:SF_SKIP_NEW_VERSION_CHECK = 'true'
+  function Invoke-Sf([string[]]$SfArgs) {
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $res = & sf @SfArgs 2>$null | Out-String } finally { $ErrorActionPreference = $old }
+    return $res
+  }
   function Get-Id15([string]$Id) { if ($Id.Length -ge 15) { return $Id.Substring(0, 15) } else { return $Id } }
 
   $Objs = @('BMCRF_GP_AdminConfigPageUser__c', 'BMCRF_GP_CCPP__c', 'BMCRF_GP_CodeComputation__c', 'BMCRF_GP_CSBP_Mapping__c',
@@ -182,7 +191,7 @@
       $chunk = @($missingIds[$i..([math]::Min($i + 200, $missingIds.Count) - 1)])
       $q = "SELECT Id, Name, Email, Username, FederationIdentifier, IsActive, Profile.Name, UserRole.Name, LanguageLocaleKey FROM User WHERE Id IN ('" + ($chunk -join "','") + "')"
       $qf = Join-Path $outDir 'query.soql'; [IO.File]::WriteAllText($qf, $q, $utf8)
-      $out = sf data query --file $qf --target-org $Org --json 2>$null | Out-String
+      $out = Invoke-Sf @('data', 'query', '--file', $qf, '--target-org', $Org, '--json')
       try { $j = $out | ConvertFrom-Json } catch { Write-Host '  query: parse error' -ForegroundColor Yellow; continue }
       if ($j.status -ne 0) { Write-Host "  query failed: $($j.name)" -ForegroundColor Yellow; continue }
       foreach ($r in @($j.result.records)) {
@@ -324,7 +333,7 @@
         Write-Host 'Reading Apex page / class names (read-only query)...' -ForegroundColor Cyan
         $rows2 = New-Object Collections.Generic.List[object]
         foreach ($t in 'ApexPage', 'ApexClass') {
-          $out = sf data query --query "SELECT Id, Name, NamespacePrefix FROM $t" --target-org $Org --json 2>$null | Out-String
+          $out = Invoke-Sf @('data', 'query', '--query', "SELECT Id, Name, NamespacePrefix FROM $t", '--target-org', $Org, '--json')
           try { $j = $out | ConvertFrom-Json; foreach ($r in @($j.result.records)) { $rows2.Add([pscustomobject]@{ Type = $t; Id = $r.Id; Name = $(if ($r.NamespacePrefix) { "$($r.NamespacePrefix)__$($r.Name)" } else { $r.Name }) }) } } catch { }
         }
         $rows2 | Export-Csv $namesFile -NoTypeInformation -Encoding UTF8
@@ -405,7 +414,7 @@
           $fdir = Join-Path $faDir "objects\$o\fields"
           $flds = @('Id', 'Name', 'SetupOwnerId') + @(if (Test-Path $fdir) { Get-ChildItem $fdir -File -Filter *.field-meta.xml | ForEach-Object { $_.Name -replace '\.field-meta\.xml$', '' } })
           Write-Host "Reading custom setting $o (read-only query)..." -ForegroundColor Cyan
-          $out = sf data query --query "SELECT $($flds -join ', ') FROM $o LIMIT 2000" --target-org $Org --json 2>$null | Out-String
+          $out = Invoke-Sf @('data', 'query', '--query', "SELECT $($flds -join ', ') FROM $o LIMIT 2000", '--target-org', $Org, '--json')
           try { $j = $out | ConvertFrom-Json; if ($j.status -eq 0) { @($j.result.records) | Select-Object $flds | Export-Csv $sf -NoTypeInformation -Encoding UTF8 } else { Write-Host "  failed: $($j.name)" -ForegroundColor Yellow } } catch { Write-Host '  parse error' -ForegroundColor Yellow }
         }
         Add-Records "setting:$o" @(Read-Table $sf) $(if (-not (Test-Path $sf)) { '(not read)' } else { '' })
