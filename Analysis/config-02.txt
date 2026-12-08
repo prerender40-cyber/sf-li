@@ -1,0 +1,562 @@
+# Analysis 30: users, teams, access model, configuration / master records and an org-metadata index,
+# one screen at a time, for the GP / SJO / ROSPBU apps only. Same page format as scripts 22-29
+# (rows "NNNN|elem¦elem", cyan "=== kind Name (N lines, M kept) ===" headers; here N = records, M = elements shown).
+#
+# Reads the files the earlier exports already left in the VDI (no new export):
+#   sf-work\sf-export\csv\   access model (object / field permissions, permission-set assignments, group members,
+#                            roles, profiles, permission-set groups, setup-entity access, org-wide defaults)
+#   sf-work\sf-export\data\  User, Group, QueueSobject, GroupMember, PermissionSet(Assignment), Profile, UserRole,
+#                            RecordType, the config / master tables (script 20)
+#   force-app\main\default\  the org metadata (names only, part META)
+# The csv / data folders are looked for in sf-work\sf-export first, then sf-work-compact\sf-export.
+#
+# Optional READ-ONLY queries ($AllowQueries = $true, alias sf-cargill15), each run once and cached in code-review\:
+#   users-extra.csv     users who are in our teams / permission sets / config rows but not in data\User.csv
+#   apex-names.csv      Id -> name of Apex pages and classes (to name the page access of each permission set)
+#   settings-<obj>.csv  the 3 custom settings script 20 did not export (ReportId__c, BMCRF_SessionID_Url__c,
+#                       BMCServiceDesk__RemedyforceSettings__c)
+# Only SELECT queries; nothing is changed in Salesforce. Values that look like secrets are hidden on screen.
+#
+# Set $Part (run the parts in this order):
+#   USERS  = every user our apps refer to: name, e-mail, username, SSO id, active, profile, role, language, id
+#   TEAMS  = app queues (with the objects they own) and app public groups / sharing groups, with their members
+#   ACCESS = profiles and permission sets that grant any access to our 26 objects: object access, users per set,
+#            members of the app permission sets, field access per object (identical profiles grouped into one
+#            pattern), Visualforce page / Apex class access, roles, profiles, permission-set groups,
+#            org-wide defaults and sharing rules of our objects
+#   CONFIG = configuration and master records: custom-setting values, GP code tables and mappings, SJO / ROSPBU
+#            configuration data by record type (logs left out), vendor (CUIT) masters, record types
+#   META   = org metadata index: component counts per type, and the names of the components that belong to
+#            our apps (by name, or because the file mentions one of our objects). Names only, no content.
+# Page 0 = summary and table of contents. Keys: Enter = next, b = back, number = go to page, q = quit.
+# Also saves all pages to code-review\VDI-<Part>.txt.
+# Before running: maximize the PowerShell window. Paste the whole block at once.
+& {
+  $Part         = 'USERS'   # USERS | TEAMS | ACCESS | CONFIG | META
+  $AllowQueries = $true     # $false = never call Salesforce (users / settings / page names not in the files are shown as ids or skipped)
+  $VdiHome      = 'C:\Users\r488423'
+  $NoPager      = $false    # $true = only write the .txt file (for testing)
+  $Org          = 'sf-cargill15'
+
+  $ErrorActionPreference = 'Stop'
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  $utf8 = New-Object Text.UTF8Encoding $false
+  $outDir = Join-Path $VdiHome 'sf-work-compact\code-review'
+  New-Item -ItemType Directory -Force $outDir | Out-Null
+  $W = 150; $H = 50
+  try { $ws = $Host.UI.RawUI.WindowSize; if ($ws.Width -ge 60 -and $ws.Height -ge 20) { $W = $ws.Width - 1; $H = $ws.Height } } catch { }
+  $PageRows = $H - 3
+  $sep = [string][char]0xA6
+
+  # ---------- 0. Folders ----------
+  $bases = @((Join-Path $VdiHome 'sf-work\sf-export'), (Join-Path $VdiHome 'sf-work-compact\sf-export'))
+  function Find-Dir([string]$Rel, [string]$Probe) {
+    foreach ($b in $bases) { $p = Join-Path $b $Rel; if (Test-Path (Join-Path $p $Probe)) { return (Get-Item $p).FullName } }   # full (long) path, so Substring offsets match Get-ChildItem
+    return $null
+  }
+  $csvDir  = Find-Dir 'csv' 'object-permissions.csv'
+  $dataDir = Find-Dir 'data' 'User.csv'
+  $faDir   = Find-Dir 'force-app\main\default' 'objects'
+  $need = switch ($Part) { 'META' { @('force-app') } 'USERS' { @('data') } default { @('data', 'csv', 'force-app') } }
+  $miss = @()
+  if ($need -contains 'csv' -and -not $csvDir) { $miss += 'csv\object-permissions.csv' }
+  if ($need -contains 'data' -and -not $dataDir) { $miss += 'data\User.csv' }
+  if ($need -contains 'force-app' -and -not $faDir) { $miss += 'force-app\main\default\objects' }
+  if ($miss.Count) { Write-Host "Not found under $($bases -join ' or '): $($miss -join ', ')" -ForegroundColor Red; return }
+
+  # ---------- helpers ----------
+  function Read-Table([string]$Path) { if ($Path -and (Test-Path $Path)) { return @(Import-Csv $Path) } else { return @() } }
+  function Get-DataFile([string]$Name) { if ($dataDir) { Read-Table (Join-Path $dataDir "$Name.csv") } else { @() } }
+  function Get-CsvFile([string]$Name) { if ($csvDir) { Read-Table (Join-Path $csvDir "$Name.csv") } else { @() } }
+  $rxSecret = New-Object regex '(?i)(password|passwd|secret|token|apikey|api_key|client_secret|bearer\s|sig=|key=|sb_secret)'
+  function Format-Cell($Value) {
+    $s = "$Value"
+    if (-not $s.Trim()) { return '-' }
+    if ($rxSecret.IsMatch($s)) { return '[hidden: looks like a secret]' }
+    $s = $s -replace "`r`n|`r|`n", ' \n ' -replace [regex]::Escape($sep), '|' -replace '\s+', ' '
+    return $s.Trim()
+  }
+  function Test-True($Value) { return ("$Value" -eq 'true' -or "$Value" -eq 'True' -or "$Value" -eq '1') }
+  # sf CLI: its "update available" warning goes to stderr, which PowerShell 5.1 turns into a terminating error under
+  # ErrorActionPreference = Stop. Skip the version check and run sf with Continue, discarding stderr.
+  $env:SF_SKIP_NEW_VERSION_CHECK = 'true'
+  function Invoke-Sf([string[]]$SfArgs) {
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $res = & sf @SfArgs 2>$null | Out-String } finally { $ErrorActionPreference = $old }
+    return $res
+  }
+  function Get-Id15([string]$Id) { if ($Id.Length -ge 15) { return $Id.Substring(0, 15) } else { return $Id } }
+
+  $Objs = @('BMCRF_GP_AdminConfigPageUser__c', 'BMCRF_GP_CCPP__c', 'BMCRF_GP_CodeComputation__c', 'BMCRF_GP_CSBP_Mapping__c',
+    'BMCRF_GP_Invoice__c', 'BMCRF_GP_PO_Entry_Imputation_Table__c', 'BMCRF_GP_PONumber__c', 'BMCRF_GP_Rejected_Invoice__c',
+    'BMCRF_GP_Rest_URL__c', 'BMCRF_ROS_CUIT__c', 'BMCRF_ROSPBU_AdminConfigPageUser__c', 'BMCRF_SessionID_Url__c',
+    'BMCServiceDesk__RemedyforceSettings__c', 'GP_Pending_Matrix__c', 'ReportId__c', 'ROSPBU_Code_Table__c',
+    'ROSPBU_Configuration_Data__c', 'ROSPBU_CUIT__c', 'ROSPBU_FlowTurnOn__c', 'ROSPBU_Invoice__c', 'SJO_Code_Table__c',
+    'SJO_Configuration_Data__c', 'SJO_CUIT__c', 'SJO_FlowTurnOn__c', 'SJO_Invoice__c', 'SJO_Invoice_Custom_History__c')
+  $objSet = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+  foreach ($o in $Objs) { [void]$objSet.Add($o) }
+  # teams (queues / public groups): only names that start with our three apps; BMCRF_ alone is the Remedyforce prefix used by other teams
+  $rxTeam = New-Object regex '(?i)(^|\s)(GP|SJO|ROSPBU)[ _]'
+  $rxAppName = New-Object regex '(?i)(BMCRF|(^|[^A-Za-z])(GP|SJO|ROSPBU|ROS)([^A-Za-z]|$)|Remedyforce_?Settings|ReportId)'
+
+  # ---------- 1. Lookups shared by all parts ----------
+  $groups = @(Get-DataFile 'Group')
+  $groupById = @{}; $groupByDev = @{}
+  foreach ($g in $groups) { $groupById[(Get-Id15 $g.Id)] = $g; if ($g.DeveloperName) { $groupByDev[$g.DeveloperName] = $g } }
+  $profById = @{}; foreach ($p in @(Get-DataFile 'Profile')) { $profById[(Get-Id15 $p.Id)] = $p.Name }
+  $roleById = @{}; foreach ($r in @(Get-DataFile 'UserRole')) { $roleById[(Get-Id15 $r.Id)] = $r }
+  $rtById = @{}; foreach ($r in @(Get-DataFile 'RecordType')) { $rtById[(Get-Id15 $r.Id)] = $r }
+
+  # app queues: own one of our objects, or are named for our apps
+  $appQueueIds = New-Object 'Collections.Generic.HashSet[string]'
+  $queueObjs = @{}
+  foreach ($q in @(Get-DataFile 'QueueSobject')) {
+    $k = Get-Id15 $q.QueueId; [void]$appQueueIds.Add($k)
+    if (-not $queueObjs.ContainsKey($k)) { $queueObjs[$k] = @() }; $queueObjs[$k] += $q.SobjectType
+  }
+  foreach ($g in $groups) { if ($g.Type -eq 'Queue' -and $rxTeam.IsMatch("$($g.Name) $($g.DeveloperName)")) { [void]$appQueueIds.Add((Get-Id15 $g.Id)) } }
+
+  # group members: csv\group-members.csv (all groups) or data\GroupMember.csv (app queues only)
+  $membersOf = @{}   # group id15 -> list of member ids
+  $gmAll = @(Get-CsvFile 'group-members')
+  if ($gmAll.Count) {
+    foreach ($m in $gmAll) {
+      $g = $groupByDev[$m.'Group.DeveloperName']; if (-not $g) { continue }
+      $k = Get-Id15 $g.Id; if (-not $membersOf.ContainsKey($k)) { $membersOf[$k] = New-Object Collections.Generic.List[string] }
+      $membersOf[$k].Add($m.UserOrGroupId)
+    }
+  }
+  else {
+    foreach ($m in @(Get-DataFile 'GroupMember')) {
+      $k = Get-Id15 $m.GroupId; if (-not $membersOf.ContainsKey($k)) { $membersOf[$k] = New-Object Collections.Generic.List[string] }
+      $membersOf[$k].Add($m.UserOrGroupId)
+    }
+  }
+
+  # app public groups: named for our apps, or used by the sharing rules of our objects; plus groups nested in them
+  $sharedTo = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+  if ($faDir -and (Test-Path (Join-Path $faDir 'sharingRules'))) {
+    foreach ($f in @(Get-ChildItem (Join-Path $faDir 'sharingRules') -File)) {
+      if (-not $objSet.Contains(($f.Name -split '\.')[0])) { continue }
+      foreach ($mm in [regex]::Matches([IO.File]::ReadAllText($f.FullName), '<(group|role|roleAndSubordinates|roleAndSubordinatesInternal)>([^<]+)</\1>')) { [void]$sharedTo.Add($mm.Groups[2].Value) }
+    }
+  }
+  $appGroupIds = New-Object 'Collections.Generic.HashSet[string]'
+  foreach ($g in $groups) {
+    if ($g.Type -eq 'Regular' -and ($rxTeam.IsMatch("$($g.Name) $($g.DeveloperName)") -or $sharedTo.Contains($g.DeveloperName))) { [void]$appGroupIds.Add((Get-Id15 $g.Id)) }
+  }
+  $queue = New-Object Collections.Generic.Queue[string]
+  foreach ($k in @($appQueueIds) + @($appGroupIds)) { $queue.Enqueue($k) }
+  $seenG = New-Object 'Collections.Generic.HashSet[string]'
+  while ($queue.Count) {
+    $k = $queue.Dequeue(); if (-not $seenG.Add($k)) { continue }
+    if ($membersOf.ContainsKey($k)) {
+      foreach ($mid in $membersOf[$k]) {
+        if ($mid -like '00G*') {
+          $c = Get-Id15 $mid
+          if (-not $appQueueIds.Contains($c) -and $groupById.ContainsKey($c) -and $groupById[$c].Type -eq 'Regular') { [void]$appGroupIds.Add($c) }   # role groups stay members only
+          $queue.Enqueue($c)
+        }
+      }
+    }
+  }
+
+  # profiles / permission sets that grant any access to our objects
+  $objPerms = @(Get-CsvFile 'object-permissions' | Where-Object { $objSet.Contains($_.SobjectType) -and (Test-True $_.PermissionsRead) })
+  function Get-ParentKey($Row) {
+    if (Test-True $Row.'Parent.IsOwnedByProfile') { return 'Profile: ' + $Row.'Parent.Profile.Name' } else { return 'PermSet: ' + $Row.'Parent.Name' }
+  }
+  $parentSet = New-Object 'Collections.Generic.HashSet[string]'
+  foreach ($r in $objPerms) { [void]$parentSet.Add((Get-ParentKey $r)) }
+  $appPsetNames = New-Object 'Collections.Generic.HashSet[string]'
+  foreach ($k in $parentSet) { if ($k -like 'PermSet: *' -and $rxAppName.IsMatch($k.Substring(9))) { [void]$appPsetNames.Add($k.Substring(9)) } }
+  $psa = @()
+  if ($Part -ne 'META') { $psa = @(Get-CsvFile 'permset-assignments') }
+
+  # ---------- 2. Users (data\User.csv + users-extra.csv) ----------
+  $users = @{}
+  foreach ($u in @(Get-DataFile 'User')) {
+    $users[(Get-Id15 $u.Id)] = [pscustomobject]@{ Id = $u.Id; Name = $u.Name; Email = $u.Email; Username = $u.Username; FederationIdentifier = $u.FederationIdentifier
+      IsActive = $u.IsActive; Profile = $profById[(Get-Id15 "$($u.ProfileId)")]; Role = $(if ($roleById[(Get-Id15 "$($u.UserRoleId)")]) { $roleById[(Get-Id15 "$($u.UserRoleId)")].Name } else { '' }); Lang = $u.LanguageLocaleKey; Src = 'data' }
+  }
+  $extraFile = Join-Path $outDir 'users-extra.csv'
+  $neededIds = New-Object 'Collections.Generic.HashSet[string]'
+  foreach ($k in @($appQueueIds) + @($appGroupIds)) { if ($membersOf.ContainsKey($k)) { foreach ($mid in $membersOf[$k]) { if ($mid -like '005*') { [void]$neededIds.Add($mid) } } } }
+  foreach ($a in $psa) { if ($appPsetNames.Contains($a.'PermissionSet.Name') -and $a.'Assignee.Id') { [void]$neededIds.Add($a.'Assignee.Id') } }
+  $missingIds = @($neededIds | Where-Object { -not $users.ContainsKey((Get-Id15 $_)) })
+  $queried = 0
+  if ($Part -ne 'META' -and $missingIds.Count -and -not (Test-Path $extraFile) -and $AllowQueries) {
+    Write-Host "Reading $($missingIds.Count) users that are not in data\User.csv (read-only query)..." -ForegroundColor Cyan
+    $rows = New-Object Collections.Generic.List[object]
+    for ($i = 0; $i -lt $missingIds.Count; $i += 200) {
+      $chunk = @($missingIds[$i..([math]::Min($i + 200, $missingIds.Count) - 1)])
+      $q = "SELECT Id, Name, Email, Username, FederationIdentifier, IsActive, Profile.Name, UserRole.Name, LanguageLocaleKey FROM User WHERE Id IN ('" + ($chunk -join "','") + "')"
+      $qf = Join-Path $outDir 'query.soql'; [IO.File]::WriteAllText($qf, $q, $utf8)
+      $out = Invoke-Sf @('data', 'query', '--file', $qf, '--target-org', $Org, '--json')
+      try { $j = $out | ConvertFrom-Json } catch { Write-Host '  query: parse error' -ForegroundColor Yellow; continue }
+      if ($j.status -ne 0) { Write-Host "  query failed: $($j.name)" -ForegroundColor Yellow; continue }
+      foreach ($r in @($j.result.records)) {
+        $rows.Add([pscustomobject]@{ Id = $r.Id; Name = $r.Name; Email = $r.Email; Username = $r.Username; FederationIdentifier = $r.FederationIdentifier; IsActive = $r.IsActive
+            Profile = $(if ($r.Profile) { $r.Profile.Name } else { '' }); Role = $(if ($r.UserRole) { $r.UserRole.Name } else { '' }); Lang = $r.LanguageLocaleKey })
+      }
+    }
+    $rows | Export-Csv $extraFile -NoTypeInformation -Encoding UTF8
+    $queried = $rows.Count
+  }
+  foreach ($u in @(Read-Table $extraFile)) {
+    if (-not $users.ContainsKey((Get-Id15 $u.Id))) {
+      $users[(Get-Id15 $u.Id)] = [pscustomobject]@{ Id = $u.Id; Name = $u.Name; Email = $u.Email; Username = $u.Username; FederationIdentifier = $u.FederationIdentifier
+        IsActive = $u.IsActive; Profile = $u.Profile; Role = $u.Role; Lang = $u.Lang; Src = 'extra' }
+    }
+  }
+  function Get-MemberLabel([string]$Id) {
+    $k = Get-Id15 $Id
+    if ($Id -like '005*') { if ($users.ContainsKey($k)) { return "$($users[$k].Name) [$Id]" } else { return "(user not read) [$Id]" } }
+    if ($Id -like '00G*' -and $groupById.ContainsKey($k)) {
+      $g = $groupById[$k]
+      if ($g.Type -in 'Role', 'RoleAndSubordinates', 'RoleAndSubordinatesInternal') { $rn = if ($roleById[(Get-Id15 "$($g.RelatedId)")]) { $roleById[(Get-Id15 "$($g.RelatedId)")].Name } else { $g.RelatedId }; return "$($g.Type): $rn" }
+      return "group: $(if ($g.Name) { $g.Name } else { $g.DeveloperName })"
+    }
+    return $Id
+  }
+  function Get-UserName([string]$Id) { $k = Get-Id15 $Id; if ($users.ContainsKey($k)) { return "$($users[$k].Name) [$Id]" } else { return $Id } }
+
+  # ---------- 3. Items ----------
+  $items = New-Object Collections.Generic.List[object]
+  $summary = New-Object Collections.Generic.List[string]
+  function Add-Table([string]$Kind, [string]$Name, [string[]]$Cols, $Rows) {
+    $items.Add([pscustomobject]@{ Kind = $Kind; Name = ($Name -replace '\s+', '_'); Mode = 'table'; Cols = $Cols; Rows = $Rows })
+  }
+  function Add-List([string]$Kind, [string]$Name, $Elems) {
+    $items.Add([pscustomobject]@{ Kind = $Kind; Name = ($Name -replace '\s+', '_'); Mode = 'list'; Elems = @($Elems | ForEach-Object { Format-Cell $_ }) })
+  }
+  function New-Rows { return , (New-Object Collections.Generic.List[object]) }
+
+  switch ($Part) {
+    'USERS' {
+      $rows = New-Rows
+      foreach ($u in @($users.Values | Sort-Object Name, Id)) {
+        $un = if ($u.Email -and "$($u.Username)".StartsWith("$($u.Email)", [StringComparison]::OrdinalIgnoreCase)) { '=' } else { $u.Username }   # '=' : username = e-mail (+ sandbox suffix)
+        $rows.Add([string[]]@($u.Name, $u.Email, $un, $u.FederationIdentifier, $u.IsActive, $u.Profile, $u.Role, $u.Lang, $u.Id))
+      }
+      Add-Table 'users' 'all' @('Name', 'Email', 'Username', 'FederationId', 'Active', 'Profile', 'Role', 'Lang', 'Id') $rows
+      $summary.Add("Username '=' means: the e-mail address plus the sandbox suffix.")
+      $summary.Add("Users: $($users.Count) (data\User.csv $(@($users.Values | Where-Object Src -eq 'data').Count), users-extra.csv $(@($users.Values | Where-Object Src -eq 'extra').Count); read now: $queried; still not read: $(@($missingIds | Where-Object { -not $users.ContainsKey((Get-Id15 $_)) }).Count))")
+      $summary.Add("Active: $(@($users.Values | Where-Object { Test-True $_.IsActive }).Count); with SSO id (FederationIdentifier): $(@($users.Values | Where-Object { $_.FederationIdentifier }).Count)")
+    }
+
+    'TEAMS' {
+      $rows = New-Rows
+      foreach ($k in @($appQueueIds | Sort-Object { $groupById[$_].Name })) {
+        $g = $groupById[$k]; if (-not $g) { continue }
+        $n = if ($membersOf.ContainsKey($k)) { $membersOf[$k].Count } else { 0 }
+        $rows.Add([string[]]@($g.Name, $g.DeveloperName, (@($queueObjs[$k]) -join ', '), "$n", $g.Id))
+      }
+      Add-Table 'queues' 'app-queues' @('Queue', 'DeveloperName', 'Owns objects', 'Members', 'Id') $rows
+      $rows = New-Rows
+      foreach ($k in @($appGroupIds | Sort-Object { $groupById[$_].Name })) {
+        $g = $groupById[$k]; if (-not $g) { continue }
+        $n = if ($membersOf.ContainsKey($k)) { $membersOf[$k].Count } else { 0 }
+        $why = if ($sharedTo.Contains($g.DeveloperName)) { 'sharing rule' } elseif ($rxTeam.IsMatch("$($g.Name) $($g.DeveloperName)")) { 'name' } else { 'nested' }
+        $rows.Add([string[]]@($g.Name, $g.DeveloperName, $g.Type, $why, "$n", $g.Id))
+      }
+      Add-Table 'groups' 'app-groups' @('Group', 'DeveloperName', 'Type', 'Why', 'Members', 'Id') $rows
+      foreach ($k in @($appQueueIds | Sort-Object { $groupById[$_].Name })) {
+        $g = $groupById[$k]; if (-not $g) { continue }
+        Add-List 'queue' $g.DeveloperName @(if ($membersOf.ContainsKey($k)) { $membersOf[$k] | ForEach-Object { Get-MemberLabel $_ } | Sort-Object })
+      }
+      foreach ($k in @($appGroupIds | Sort-Object { $groupById[$_].Name })) {
+        $g = $groupById[$k]; if (-not $g) { continue }
+        Add-List 'group' $g.DeveloperName @(if ($membersOf.ContainsKey($k)) { $membersOf[$k] | ForEach-Object { Get-MemberLabel $_ } | Sort-Object })
+      }
+      $summary.Add("App queues: $($appQueueIds.Count); app public groups: $($appGroupIds.Count) (named for our apps, used by the sharing rules of our objects, or nested in them)")
+      $summary.Add("Membership source: $(if ($gmAll.Count) { 'csv\group-members.csv (all groups)' } else { 'data\GroupMember.csv (app queues only)' }); sharing-rule targets found: $($sharedTo.Count)")
+    }
+
+    'ACCESS' {
+      # users per profile / permission set
+      $cnt = @{}
+      foreach ($a in $psa) {
+        $key = if (Test-True $a.'PermissionSet.IsOwnedByProfile') { 'Profile: ' + $a.'Assignee.Profile.Name' } else { 'PermSet: ' + $a.'PermissionSet.Name' }
+        $cnt[$key] = 1 + [int]$cnt[$key]
+      }
+      # a. object access per parent
+      $byParent = @{}
+      foreach ($r in $objPerms) {
+        $key = Get-ParentKey $r
+        $flags = ''
+        if (Test-True $r.PermissionsRead) { $flags += 'R' }; if (Test-True $r.PermissionsCreate) { $flags += 'C' }; if (Test-True $r.PermissionsEdit) { $flags += 'E' }
+        if (Test-True $r.PermissionsDelete) { $flags += 'D' }; if (Test-True $r.PermissionsViewAllRecords) { $flags += 'V' }; if (Test-True $r.PermissionsModifyAllRecords) { $flags += 'M' }
+        if (-not $byParent.ContainsKey($key)) { $byParent[$key] = @() }
+        $byParent[$key] += "$($r.SobjectType)=$flags"
+      }
+      $rows = New-Rows
+      foreach ($key in @($byParent.Keys | Sort-Object)) { $rows.Add([string[]]@($key, "$([int]$cnt[$key])", (@($byParent[$key] | Sort-Object) -join '; '))) }
+      Add-Table 'access' 'object-access' @('Profile / permission set', 'Users', 'Objects') $rows
+      # b. members of the app permission sets
+      foreach ($ps in @($appPsetNames | Sort-Object)) {
+        Add-List 'permset' $ps @($psa | Where-Object { $_.'PermissionSet.Name' -eq $ps } | ForEach-Object { Get-UserName $_.'Assignee.Id' } | Sort-Object)
+      }
+      # c. field access per object, identical parents grouped into patterns
+      $fp = @(Get-CsvFile 'field-permissions' | Where-Object { $objSet.Contains($_.SobjectType) })
+      $fpBy = @{}
+      foreach ($r in $fp) {
+        $key = Get-ParentKey $r; if (-not $parentSet.Contains($key)) { continue }
+        $code = if (Test-True $r.PermissionsEdit) { 'E' } elseif (Test-True $r.PermissionsRead) { 'R' } else { '-' }
+        $fpBy["$($r.SobjectType)|$key|$(($r.Field -split '\.', 2)[-1])"] = $code
+      }
+      foreach ($o in $Objs) {
+        $parents = @($objPerms | Where-Object { $_.SobjectType -eq $o } | ForEach-Object { Get-ParentKey $_ } | Sort-Object -Unique)
+        if (-not $parents.Count) { continue }
+        $fdir = Join-Path $faDir "objects\$o\fields"
+        $fields = @(if (Test-Path $fdir) { Get-ChildItem $fdir -File -Filter *.field-meta.xml | ForEach-Object { $_.Name -replace '\.field-meta\.xml$', '' } })
+        $fields = @($fields + @($fpBy.Keys | Where-Object { $_ -like "$o|*" } | ForEach-Object { ($_ -split '\|')[-1] }) | Sort-Object -Unique)
+        $patterns = [ordered]@{}; $legend = [ordered]@{}
+        foreach ($pk in $parents) {
+          $vec = ($fields | ForEach-Object { $c = $fpBy["$o|$pk|$_"]; if ($c) { $c } else { '-' } }) -join ''
+          if (-not $patterns.Contains($vec)) { $patterns[$vec] = 'P' + ($patterns.Count + 1); $legend[$patterns[$vec]] = @() }
+          $legend[$patterns[$vec]] += "$pk ($([int]$cnt[$pk]) users)"
+        }
+        $pNames = @($patterns.Values)
+        $vecs = @($patterns.Keys)
+        $rows = New-Rows
+        for ($fi = 0; $fi -lt $fields.Count; $fi++) {
+          $cells = @($fields[$fi]); foreach ($v in $vecs) { $cells += $v.Substring($fi, 1) }
+          $rows.Add([string[]]$cells)
+        }
+        Add-Table 'fieldaccess' $o (@('Field') + $pNames) $rows
+        Add-List 'patterns' $o @($legend.Keys | ForEach-Object { "$_ = " + ($legend[$_] -join ' + ') })
+      }
+      # d. Visualforce page / Apex class access of the relevant parents
+      $sea = @(Get-CsvFile 'setup-entity-access' | Where-Object { $_.SetupEntityType -in 'ApexPage', 'ApexClass' -and $parentSet.Contains((Get-ParentKey $_)) })
+      $namesFile = Join-Path $outDir 'apex-names.csv'
+      if ($sea.Count -and -not (Test-Path $namesFile) -and $AllowQueries) {
+        Write-Host 'Reading Apex page / class names (read-only query)...' -ForegroundColor Cyan
+        $rows2 = New-Object Collections.Generic.List[object]
+        foreach ($t in 'ApexPage', 'ApexClass') {
+          $out = Invoke-Sf @('data', 'query', '--query', "SELECT Id, Name, NamespacePrefix FROM $t", '--target-org', $Org, '--json')
+          try { $j = $out | ConvertFrom-Json; foreach ($r in @($j.result.records)) { $rows2.Add([pscustomobject]@{ Type = $t; Id = $r.Id; Name = $(if ($r.NamespacePrefix) { "$($r.NamespacePrefix)__$($r.Name)" } else { $r.Name }) }) } } catch { }
+        }
+        $rows2 | Export-Csv $namesFile -NoTypeInformation -Encoding UTF8
+      }
+      $apexName = @{}; foreach ($r in @(Read-Table $namesFile)) { $apexName[(Get-Id15 $r.Id)] = $r.Name }
+      $seaBy = @{}
+      foreach ($r in $sea) {
+        $nm = $apexName[(Get-Id15 $r.SetupEntityId)]; if (-not $nm) { $nm = $r.SetupEntityId }
+        if ($apexName.Count -and -not $rxAppName.IsMatch($nm)) { continue }   # only our apps' pages / classes once names are known
+        $key = Get-ParentKey $r; if (-not $seaBy.ContainsKey($key)) { $seaBy[$key] = @() }
+        $seaBy[$key] += "$(if ($r.SetupEntityType -eq 'ApexPage') { 'page' } else { 'class' }) $nm"
+      }
+      foreach ($key in @($seaBy.Keys | Sort-Object)) { Add-List 'apexaccess' $key @($seaBy[$key] | Sort-Object) }
+      # e. roles, profiles, permission-set groups, org-wide defaults
+      $rows = New-Rows
+      foreach ($r in @(Get-CsvFile 'roles' | Sort-Object Name)) {
+        $parent = if ($roleById[(Get-Id15 "$($r.ParentRoleId)")]) { $roleById[(Get-Id15 "$($r.ParentRoleId)")].Name } else { $r.ParentRoleId }
+        $rows.Add([string[]]@($r.Name, $r.DeveloperName, $parent, $r.Id))
+      }
+      Add-Table 'roles' 'all' @('Role', 'DeveloperName', 'Parent role', 'Id') $rows
+      $rows = New-Rows
+      foreach ($p in @(Get-CsvFile 'profiles' | Where-Object { $parentSet.Contains('Profile: ' + $_.Name) } | Sort-Object Name)) {
+        $rows.Add([string[]]@($p.Name, $p.'UserLicense.Name', "$([int]$cnt['Profile: ' + $p.Name])", $p.Id))
+      }
+      Add-Table 'profiles' 'with-access' @('Profile', 'License', 'Users', 'Id') $rows
+      $rows = New-Rows
+      foreach ($r in @(Get-CsvFile 'permset-group-components' | Where-Object { $parentSet.Contains('PermSet: ' + $_.'PermissionSet.Name') })) {
+        $rows.Add([string[]]@($r.'PermissionSetGroup.DeveloperName', $r.'PermissionSet.Name'))
+      }
+      if ($rows.Count) { Add-Table 'psgroups' 'relevant' @('Group', 'Permission set') $rows }
+      $rows = New-Rows
+      foreach ($r in @(Get-CsvFile 'org-wide-defaults' | Where-Object { $objSet.Contains($_.QualifiedApiName) } | Sort-Object QualifiedApiName)) {
+        $rows.Add([string[]]@($r.QualifiedApiName, $r.InternalSharingModel, $r.ExternalSharingModel))
+      }
+      Add-Table 'owd' 'our-objects' @('Object', 'Internal', 'External') $rows
+      # f. sharing rules of our objects (lean XML)
+      if (Test-Path (Join-Path $faDir 'sharingRules')) {
+        foreach ($f in @(Get-ChildItem (Join-Path $faDir 'sharingRules') -File | Sort-Object Name)) {
+          $o = ($f.Name -split '\.')[0]; if (-not $objSet.Contains($o)) { continue }
+          $lines = @([IO.File]::ReadAllText($f.FullName) -split "`n" | ForEach-Object { ($_ -replace '\s+', ' ').Trim() } | Where-Object { $_ -and $_ -notmatch '^<\?xml' } |
+              ForEach-Object { $m = [regex]::Match($_, '^<(\w+)>(.*)</\1>$'); if ($m.Success) { $m.Groups[1].Value + ': ' + [Net.WebUtility]::HtmlDecode($m.Groups[2].Value) } else { $_ } })
+          Add-List 'sharingrules' $o $lines
+        }
+      }
+      $summary.Add("Profiles / permission sets with access to our 26 objects: $($parentSet.Count) (profiles $(@($parentSet | Where-Object { $_ -like 'Profile:*' }).Count), permission sets $(@($parentSet | Where-Object { $_ -like 'PermSet:*' }).Count)); app permission sets listed with members: $($appPsetNames.Count)")
+      $summary.Add('Object access: R read, C create, E edit, D delete, V view all, M modify all. Field access: E edit, R read, - none (fields without any field-permission row are required or always visible). P1, P2 ... = groups of profiles / permission sets with identical field access (see the patterns item after each object).')
+      $summary.Add("Field-permission rows used: $($fp.Count) of the file; Apex page / class names: $(if ($apexName.Count) { "$($apexName.Count) known" } else { 'not read (ids shown)' })")
+    }
+
+    'CONFIG' {
+      $sysCols = @('IsDeleted', 'SystemModstamp', 'LastModifiedDate', 'LastModifiedById', 'LastViewedDate', 'LastReferencedDate', 'LastActivityDate', 'attributes', 'CreatedById')
+      function Add-Records([string]$Name, [object[]]$Records, [string]$Note = '') {
+        if (-not $Records.Count) { $summary.Add("$Name : 0 rows $Note"); return }
+        $cols = @($Records[0].PSObject.Properties.Name | Where-Object { $_ -notin $sysCols -and $_ -notlike '*.*' })
+        $cols = @($cols | Where-Object { $c = $_; @($Records | Where-Object { "$($_.$c)".Trim() }).Count })   # drop empty columns
+        $cols = @(@('Name') | Where-Object { $_ -in $cols }) + @($cols | Where-Object { $_ -notin 'Name', 'Id' }) + @(@('Id') | Where-Object { $_ -in $cols })
+        $rows = New-Rows
+        foreach ($r in @($Records | Sort-Object Name, Id)) {
+          $cells = foreach ($c in $cols) {
+            $v = "$($r.$c)"
+            if ($v -match '^005[0-9A-Za-z]{12}([0-9A-Za-z]{3})?$') { Get-UserName $v }
+            elseif ($v -match '^012[0-9A-Za-z]{12}' -and $rtById.ContainsKey((Get-Id15 $v))) { 'RT ' + $rtById[(Get-Id15 $v)].DeveloperName }
+            elseif ($v -match '^00G[0-9A-Za-z]{12}' -and $groupById.ContainsKey((Get-Id15 $v))) { 'queue ' + $groupById[(Get-Id15 $v)].DeveloperName }
+            else { Format-Cell $v }
+          }
+          $rows.Add([string[]]@($cells | ForEach-Object { Format-Cell $_ }))
+        }
+        Add-Table 'config' $Name $cols $rows
+        $summary.Add("$Name : $($Records.Count) rows, $($cols.Count) non-empty columns $Note")
+      }
+      # custom settings: exported ones + the three script 20 did not export
+      foreach ($o in 'BMCRF_GP_AdminConfigPageUser__c', 'BMCRF_ROSPBU_AdminConfigPageUser__c', 'BMCRF_GP_Rest_URL__c', 'ROSPBU_FlowTurnOn__c', 'SJO_FlowTurnOn__c') {
+        Add-Records "setting:$o" @(Get-DataFile $o)
+      }
+      foreach ($o in 'ReportId__c', 'BMCRF_SessionID_Url__c', 'BMCServiceDesk__RemedyforceSettings__c') {
+        $sf = Join-Path $outDir "settings-$o.csv"
+        if (-not (Test-Path $sf) -and $AllowQueries) {
+          $fdir = Join-Path $faDir "objects\$o\fields"
+          $flds = @('Id', 'Name', 'SetupOwnerId') + @(if (Test-Path $fdir) { Get-ChildItem $fdir -File -Filter *.field-meta.xml | ForEach-Object { $_.Name -replace '\.field-meta\.xml$', '' } })
+          Write-Host "Reading custom setting $o (read-only query)..." -ForegroundColor Cyan
+          $out = Invoke-Sf @('data', 'query', '--query', "SELECT $($flds -join ', ') FROM $o LIMIT 2000", '--target-org', $Org, '--json')
+          try { $j = $out | ConvertFrom-Json; if ($j.status -eq 0) { @($j.result.records) | Select-Object $flds | Export-Csv $sf -NoTypeInformation -Encoding UTF8 } else { Write-Host "  failed: $($j.name)" -ForegroundColor Yellow } } catch { Write-Host '  parse error' -ForegroundColor Yellow }
+        }
+        Add-Records "setting:$o" @(Read-Table $sf) $(if (-not (Test-Path $sf)) { '(not read)' } else { '' })
+      }
+      # GP code tables and mappings
+      foreach ($o in 'BMCRF_GP_CodeComputation__c', 'BMCRF_GP_CSBP_Mapping__c', 'GP_Pending_Matrix__c') { Add-Records $o @(Get-DataFile $o) }
+      # SJO / ROSPBU configuration data by record type, logs left out
+      $logTypes = @('Integration_Exception', 'Email_Service_Data')
+      foreach ($o in 'SJO_Configuration_Data__c', 'ROSPBU_Configuration_Data__c') {
+        $recs = @(Get-DataFile $o)
+        $byRt = @{}; $logs = 0
+        foreach ($r in $recs) {
+          $rt = if ($r.RecordTypeId -and $rtById.ContainsKey((Get-Id15 $r.RecordTypeId))) { $rtById[(Get-Id15 $r.RecordTypeId)].DeveloperName } else { '(no record type)' }
+          if ($rt -in $logTypes) { $logs++; continue }
+          if (-not $byRt.ContainsKey($rt)) { $byRt[$rt] = New-Object Collections.ArrayList }   # ArrayList: @() of a List[object] of csv rows fails in PS 5.1
+          [void]$byRt[$rt].Add($r)
+        }
+        foreach ($rt in @($byRt.Keys | Sort-Object)) { Add-Records "$o/$rt" @($byRt[$rt]) }
+        $summary.Add("$o : $logs log rows (Integration Exception / Email Service Data) left out")
+      }
+      # vendor (CUIT) masters
+      Add-Records 'BMCRF_ROS_CUIT__c' @(Get-DataFile 'BMCRF_ROS_CUIT__c') '(GP vendor master, full table)'
+      Add-Records 'SJO_CUIT__c' @(Get-DataFile 'SJO_CUIT__c') '(vendors the sample refers to)'
+      Add-Records 'ROSPBU_CUIT__c' @(Get-DataFile 'ROSPBU_CUIT__c') '(vendors the sample refers to)'
+      # record types of our objects
+      $rows = New-Rows
+      foreach ($r in @(Get-DataFile 'RecordType' | Where-Object { $objSet.Contains($_.SobjectType) } | Sort-Object SobjectType, Name)) { $rows.Add([string[]]@($r.SobjectType, $r.Name, $r.DeveloperName, $r.IsActive, $r.Id)) }
+      Add-Table 'recordtypes' 'our-objects' @('Object', 'Name', 'DeveloperName', 'Active', 'Id') $rows
+      $ccpp = @(Get-DataFile 'BMCRF_GP_CCPP__c').Count
+      $summary.Add("Not shown: BMCRF_GP_CCPP__c ($ccpp rows: purchase-order / receipt lines loaded by the CCPP upload, transactional data)")
+    }
+
+    'META' {
+      $rxObj = New-Object regex ('(?i)\b(' + (($Objs | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\b')
+      $typeRows = New-Rows
+      $all = @(Get-ChildItem $faDir -Recurse -File)
+      $byType = [ordered]@{}
+      foreach ($f in $all) {
+        $rel = $f.FullName.Substring($faDir.Length + 1)
+        $type = ($rel -split '\\')[0]
+        if ($type -eq 'objects') { $parts = $rel -split '\\'; $key = if ($parts.Count -ge 4) { "$($parts[1]).$($parts[3] -replace '\.[^.]+-meta\.xml$', '')" } else { $parts[1] }; $type = if ($parts.Count -ge 4) { "objects/$($parts[2])" } else { 'objects' } }
+        else { $key = $rel.Substring($type.Length + 1) -replace '-meta\.xml$', '' -replace '\.[^.\\]+$', '' }
+        if (-not $byType.Contains($type)) { $byType[$type] = @{} }
+        if (-not $byType[$type].ContainsKey($key)) { $byType[$type][$key] = $false }
+        if (-not $byType[$type][$key]) {
+          $hit = $rxAppName.IsMatch($key)
+          if (-not $hit -and $f.Length -lt 2MB -and $f.Extension -in '.xml', '.cls', '.page', '.component', '.trigger', '.js', '.html') { $hit = $rxObj.IsMatch([IO.File]::ReadAllText($f.FullName)) }
+          $byType[$type][$key] = $hit
+        }
+      }
+      foreach ($t in @($byType.Keys | Sort-Object)) {
+        $app = @($byType[$t].Keys | Where-Object { $byType[$t][$_] })
+        $typeRows.Add([string[]]@($t, "$($byType[$t].Count)", "$($app.Count)"))
+      }
+      Add-Table 'metatypes' 'all' @('Type', 'Components', 'App-related') $typeRows
+      foreach ($t in @($byType.Keys | Sort-Object)) {
+        $app = @($byType[$t].Keys | Where-Object { $byType[$t][$_] } | Sort-Object)
+        if ($t -like 'objects/*') { $app = @($app | Where-Object { -not $objSet.Contains(($_ -split '\.')[0]) }) }   # our 26 objects' fields etc. are already in script 29
+        if ($t -in 'remoteSiteSettings', 'namedCredentials') {
+          $app = @($byType[$t].Keys | Sort-Object | ForEach-Object {
+              $nm = $_
+              $mf = @(Get-ChildItem (Join-Path $faDir $t) -File | Where-Object { $_.Name -like "$nm.*" } | Select-Object -First 1)
+              $u = ''; if ($mf.Count) { $u = [regex]::Match([IO.File]::ReadAllText($mf[0].FullName), '<(url|endpoint)>([^<]*)</\1>').Groups[2].Value }
+              "$nm = $u" })
+        }
+        if ($app.Count) { Add-List 'meta' $t $app }
+      }
+      $summary.Add("Metadata files: $($all.Count); types: $($byType.Count); app-related = name mentions GP / SJO / ROSPBU / ROS / BMCRF, or the file mentions one of our 26 objects")
+    }
+    default { Write-Host "Unknown Part '$Part' (use USERS, TEAMS, ACCESS, CONFIG or META)" -ForegroundColor Red; return }
+  }
+
+  # ---------- 4. Pages ----------
+  if (-not $items.Count) { Write-Host 'Nothing to show.' -ForegroundColor Yellow; $summary; return }
+  $screen = New-Object Collections.Generic.List[object]
+  function Add-Screen([string]$Text, [string]$Item, [bool]$IsHeader) {
+    $s = $Text
+    while ($s.Length -gt $W) { $screen.Add([pscustomobject]@{ t = $s.Substring(0, $W); f = $Item; h = $IsHeader }); $s = '    +' + $s.Substring($W) }
+    $screen.Add([pscustomobject]@{ t = $s; f = $Item; h = $IsHeader })
+  }
+  foreach ($it in $items) {
+    $label = "$($it.Kind) $($it.Name)"
+    if ($it.Mode -eq 'table') {
+      $cols = @($it.Cols | ForEach-Object { Format-Cell $_ })
+      Add-Screen ('=== {0}  ({1} lines, {2} kept) ===' -f $label, $it.Rows.Count, (($it.Rows.Count + 1) * $cols.Count)) $label $true
+      Add-Screen (('{0,4}|' -f 0) + ($cols -join $sep)) $label $false
+      $n = 0
+      foreach ($r in $it.Rows) { $n++; Add-Screen (('{0,4}|' -f $n) + (@($r | ForEach-Object { Format-Cell $_ }) -join $sep)) $label $false }
+    }
+    else {
+      Add-Screen ('=== {0}  ({1} lines, {1} kept) ===' -f $label, $it.Elems.Count) $label $true
+      $cur = $null; $n = 0
+      foreach ($e in $it.Elems) {
+        $n++
+        if ($null -ne $cur -and $cur.Length + 1 + $e.Length -le $W) { $cur = $cur + $sep + $e; continue }
+        if ($null -ne $cur) { Add-Screen $cur $label $false }
+        $cur = ('{0,4}|' -f $n) + $e
+      }
+      if ($null -ne $cur) { Add-Screen $cur $label $false }
+    }
+  }
+  $pages = [int][math]::Ceiling($screen.Count / $PageRows)
+  $toc = [ordered]@{}
+  for ($j = 0; $j -lt $screen.Count; $j++) { if ($screen[$j].h -and -not $toc.Contains($screen[$j].f)) { $toc[$screen[$j].f] = [int][math]::Floor($j / $PageRows) + 1 } }
+  $save = New-Object Collections.Generic.List[string]
+  $save.Add("##### VDI $Part page 0/$pages"); foreach ($s in $summary) { $save.Add($s) }
+  foreach ($k in $toc.Keys) { $save.Add(('{0,5}  {1}' -f $toc[$k], $k)) }
+  for ($p = 1; $p -le $pages; $p++) {
+    $save.Add("##### VDI $Part page $p/$pages")
+    for ($j = ($p - 1) * $PageRows; $j -lt [math]::Min($p * $PageRows, $screen.Count); $j++) { $save.Add($screen[$j].t) }
+  }
+  $txtFile = Join-Path $outDir "VDI-$Part.txt"
+  [IO.File]::WriteAllLines($txtFile, $save, $utf8)
+  if ($NoPager) { "Saved $txtFile ($pages pages, $($items.Count) items)"; return }
+
+  $i = 0
+  while ($true) {
+    Clear-Host
+    if ($i -eq 0) {
+      Write-Host ("VDI {0}: {1} items, {2} pages of {3} rows x {4} chars. Sources: csv={5} data={6}" -f $Part, $items.Count, $pages, $PageRows, $W, $(if ($csvDir) { $csvDir } else { '-' }), $(if ($dataDir) { $dataDir } else { '-' })) -ForegroundColor Cyan
+      foreach ($s in $summary) { Write-Host $s }
+      Write-Host 'Page  Item' -ForegroundColor Cyan
+      $tocLines = @($toc.Keys | ForEach-Object { '{0,4}  {1}' -f $toc[$_], $_ })
+      $maxToc = $H - 6 - $summary.Count
+      if ($tocLines.Count -gt $maxToc) { $tocLines = @($tocLines[0..($maxToc - 2)]) + "... $($toc.Count - $maxToc + 1) more items: see $txtFile" }
+      foreach ($l in $tocLines) { Write-Host $l }
+    }
+    else {
+      $s0 = ($i - 1) * $PageRows
+      Write-Host ("##### VDI {0}  page {1}/{2}  item: {3}" -f $Part, $i, $pages, $screen[$s0].f) -ForegroundColor Cyan
+      for ($j = $s0; $j -lt [math]::Min($s0 + $PageRows, $screen.Count); $j++) {
+        if ($screen[$j].h) { Write-Host $screen[$j].t -ForegroundColor Cyan } else { Write-Host $screen[$j].t }
+      }
+    }
+    $ans = Read-Host "[VDI $Part] page $i/$pages   Enter=next  b=back  number=go to  q=quit"
+    if ($ans -eq 'q') { break }
+    if ($ans -eq 'b') { $i = [math]::Max(0, $i - 1); continue }
+    $num = 0
+    if ([int]::TryParse($ans, [ref]$num)) { $i = [math]::Min([math]::Max(0, $num), $pages); continue }
+    if ($i -lt $pages) { $i++ }
+  }
+  "Closed. The pages are also in $txtFile"
+}
