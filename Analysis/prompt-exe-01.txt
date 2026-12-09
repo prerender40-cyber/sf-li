@@ -2,3 +2,7 @@ Read brd\PROMPT-PACK.md from "## Part 1" to the end (skip Part 0). Create these 
 
 ---------
 
+Read brd\CLAUDE.md, then brd\PLAN.md "Output formats" and "Phase 0". Do Phase 0. Skim brd\KNOWLEDGE.md headings and the "Main code per app" and "Teams" sections only. Report the file/line totals per app and layer and the missing metadata types. Update brd\STATE.md and stop.
+
+--------
+
