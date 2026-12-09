@@ -1,0 +1,4 @@
+Read brd\PROMPT-PACK.md from "## Part 1" to the end (skip Part 0). Create these files by copying the contents of each fenced markdown block exactly, without changes: Part 1 → brd\CLAUDE.md, Part 2 → brd\KNOWLEDGE.md, Part 3 → brd\PLAN.md, Part 4 → brd\BRD-TEMPLATE.md. Then print the line count of each file and stop. Do nothing else.
+
+---------
+
