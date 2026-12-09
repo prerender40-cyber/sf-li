@@ -17,4 +17,9 @@ Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Output formats" + "Phase 1". D
 
 --------------
 
+######### Session 2
+
+Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Output formats" + "Phases 2–4". Continue the line-by-line reading for GP from the file and line named under "Next" in STATE.md. Use extract\methods.csv and extract\candidates.csv for those files only. When code uses a custom label, take its English text from the labels extract; when it fires an e-mail alert, link it via extract\flow-alerts.csv. Look things up in brd\KNOWLEDGE.md only when needed (search, do not read it whole). Stop after about 2,500–3,000 lines of code, update brd\STATE.md and stop.
+
+---------
 
