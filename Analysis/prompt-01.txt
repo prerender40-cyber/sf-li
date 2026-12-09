@@ -8,7 +8,7 @@ Written 2026-12-09 by codeanalysier-2 from everything collected so far (code rea
 3. a **summary** of which rules should become configuration tables.
 
 BRDs come last, built from the register, and only if budget remains.
-**What to take into the VDI: only this one file.** Save it as `brd\PROMPT-PACK.md` in the SFDX project. The first session ("Session S" in Part 5) makes Claude split it into the four working files. You then type the Part 5 kick-off prompts one by one, each in a new conversation. Optional: the SJO BRD v1.1 .docx in `brd\` (see Part 0).
+**What to take into the VDI: only this one file.** Copy the owner's `force-app` into a new folder of yours, put this file beside it as `brd\PROMPT-PACK.md`, and open that folder in VS Code (Part 0). The first session ("Session S" in Part 5) makes Claude split it into the four working files. You then type the Part 5 kick-off prompts one by one, each in a new conversation. Optional: the SJO BRD v1.1 .docx in `brd\` (see Part 0).
 
 This file has six parts. **Part 0 is for you (the user) only.** Parts 1–4 become files in the VDI; Part 5 holds the prompts you type.
 
@@ -25,13 +25,13 @@ This file has six parts. **Part 0 is for you (the user) only.** Parts 1–4 beco
 
 ## Part 0 – For you: how to run it within the $100 credit (do not copy into the VDI)
 
-**Setup: Claude Code in VS Code on another person's VDI (confirmed 2026-12-09).** The VS Code project there is an SFDX project already connected to a Cargill org. It has the code (`force-app`) but none of our data exports. The pack runs on `force-app` only.
-- **Open the SFDX project folder** (the folder that contains `force-app` and `sfdx-project.json`) in VS Code.
-- **Create a `brd\` folder at the project root** (next to `force-app`, not inside it) and save Parts 1–4 there. `sfdx-project.json` deploys only `force-app`, so `brd\` can never be deployed.
-- **Do not touch the owner's files:** no edits to `force-app`, to `sfdx-project.json`, `.forceignore` or `.sf`/`.sfdx`, and no root `CLAUDE.md` (theirs, if any, stays as it is). Our rules live in `brd\CLAUDE.md`, and every kick-off prompt starts with "Read brd\CLAUDE.md".
-- **The org is connected, so the risk is real.** Claude must not run `sf`/`sfdx` commands or the Salesforce extension's commands: no deploy, no retrieve, no "SFDX: …" actions, no queries. If the folder is a git repository: no commit, push, pull, branch switch or stash. Refuse every such permission prompt.
-- **Which org is it?** Ask the VDI owner which org the project is connected to (production or a sandbox) and when `force-app` was last retrieved. Put the answer in `brd\STATE.md`. It decides how far the BRD can say "production behaviour".
-- **Possibly incomplete metadata.** The owner's project may not hold every metadata type (reports, email templates, flows, labels, list views are often not retrieved). Phase 0 lists what is present and what is missing. If something important is missing (e.g. reports for the report builder), ask the owner to retrieve it themselves. Claude does not retrieve.
+**Setup: Claude Code in VS Code on another person's VDI, on a COPY of `force-app` (confirmed 2026-12-09).** You copy only the `force-app` folder out of the owner's org-connected project into a new folder of your own and open that folder in VS Code. Nothing runs in the owner's project, and the copy is not connected to any org.
+- **Make a new working folder**, e.g. `C:\<somewhere of yours>\cargill-rules\`. Copy the owner's `force-app` folder into it, so you get `cargill-rules\force-app\main\default\…`. Create `cargill-rules\brd\` beside it.
+- **Open `cargill-rules` in VS Code** (File → Open Folder). Do not open the owner's project.
+- **Save this file as `cargill-rules\brd\PROMPT-PACK.md`.** All our files live in `brd\`; Claude never changes the `force-app` copy, so the copy stays identical to the source.
+- **Still no Salesforce or git commands.** The copy has no `sfdx-project.json` and no org connection, but the VDI may still have the Salesforce CLI logged in. Claude must not run `sf`/`sfdx` commands, Salesforce extension actions or git commands. Refuse such permission prompts.
+- **Where the code comes from:** ask the owner which org their project is connected to (production or a sandbox) and when they last retrieved `force-app`. Claude asks you in Session 0 and writes it into `brd\STATE.md`.
+- **Possibly incomplete metadata.** The owner's project may not hold every metadata type (reports, e-mail templates, flows, labels and list views are often not retrieved). Phase 0 lists what is present and what is missing. If something important is missing, ask the owner whether they can retrieve it in their project, then copy the updated `force-app` again.
 - **In the Claude panel:**
   - Choose a **Sonnet** model in the model picker (or `/model`).
   - Start a **new conversation** for each session (the "new conversation" button, or `/clear`).
@@ -60,13 +60,13 @@ This file has six parts. **Part 0 is for you (the user) only.** Parts 1–4 beco
    - **If the register would pass ~$70:** read line by line only the detail controllers, detail pages, intake services and batches. Do the small helpers by the candidate scan only, and note that in `STATE.md`.
 6. Copy the finished files out of the VDI the way you moved earlier results. They are deliberately small Markdown/CSV files with **no personal data** (roles, not names). I convert the BRD Markdown to Word in the Cargill template here.
 
-**Input:** only `force-app\main\default\` of the owner's SFDX project (classes, pages, components, triggers, objects, and whatever else was retrieved). No sample data, no access export, no custom-setting records. Counts and settings values come from our own readback here, so the VDI Claude uses `KNOWLEDGE.md` for them.
+**Input:** only your copy of `force-app\main\default\` from the owner's project (classes, pages, components, triggers, objects, and whatever else was retrieved). No sample data, no access export, no custom-setting records. Counts and settings values come from our own readback here, so the VDI Claude uses `KNOWLEDGE.md` for them.
 
 **The sample SJO BRD v1.1** is not in the VDI. Part 4 copies its structure, and Phase 4 produces an SJO "delta" (what code analysis adds or corrects) rather than a full rewrite. If you can put the .docx in `brd\` too, tell Claude; it can then quote section numbers exactly. That is optional.
 
 ---
 
-## Part 1 – `CLAUDE.md` (save as `brd\CLAUDE.md`; do not overwrite a root CLAUDE.md of the owner)
+## Part 1 – `CLAUDE.md` (save as `brd\CLAUDE.md`)
 
 ```markdown
 # Cargill invoice apps: hard-coded rule analysis (read every session)
@@ -83,8 +83,8 @@ This file has six parts. **Part 0 is for you (the user) only.** Parts 1–4 beco
    counts and analysis status.
 3. BRDs (later, only if budget remains): built from the register, using BRD-TEMPLATE.md.
 
-You work only from the files of this SFDX project (force-app\main\default\). This project is
-connected to a Cargill org and belongs to another person.
+You work only from the files in force-app\main\default\ of this workspace: a read-only COPY of the
+code, taken from another person's org-connected project. This workspace is not connected to any org.
 
 ## What counts as a hard-coded rule (record it)
 Any place where behaviour depends on a value written in the code instead of read from a record:
@@ -114,7 +114,8 @@ Do not record: pure styling (colours, CSS, fonts, spacing), static label text, l
 
 ## Hard rules
 1. NEVER run `sf` or `sfdx` commands, Salesforce extension commands ("SFDX: Deploy/Retrieve/…"),
-   anonymous Apex or SOQL queries. Not even read-only ones. The org is connected; everything you need is on disk.
+   anonymous Apex or SOQL queries. Not even read-only ones (the Salesforce CLI on this VDI may be logged in to
+   a Cargill org). Everything you need is on disk.
    If the folder is a git repository: never commit, push, pull, stash or switch branches.
 2. Never copy secrets into any output: passwords, tokens, keys, base64 credentials, session ids.
    Record "hard-coded credential at file:line" but never its value.
@@ -124,7 +125,7 @@ Do not record: pure styling (colours, CSS, fonts, spacing), static label text, l
    BMCRF_ROS_* apart from BMCRF_ROS_CUIT__c and the ROS touch points in KNOWLEDGE.md), FRP, LFP, SQM,
    STL, GHRO, CTL, EHS, HR, CBS, Remedyforce itself. ROS is not ROSPBU.
 5. Create and edit files ONLY inside brd\ (at the project root). Never change force-app,
-   sfdx-project.json, .forceignore, .sf, .sfdx, .vscode or any file of the owner.
+   or any other file outside brd\. The force-app copy must stay identical to its source.
 
 ## How to read line by line without wasting budget
 - Use the Sonnet model. No subagents, no parallel agents, no extended "think hard" modes.
@@ -179,8 +180,8 @@ as "(inferred)"; unclear purpose becomes a question in the register's Question c
   sandbox data; use them as given.
 
 ## The org
-Earlier analysis used sandbox `sf-cargill15` (same code/metadata as production, data older). The org connected
-to this VS Code project may differ (production or another sandbox): STATE.md records which one it is.
+Earlier analysis used sandbox `sf-cargill15` (same code/metadata as production, data older). The code copied
+into this workspace may come from another org (production or another sandbox): STATE.md records which one.
 If its code differs from the facts below, the code here wins; note the difference in notes\DIFFERENCES.md. Remedyforce
 (BMC ServiceDesk) org shared with many other Cargill apps; the BMCRF_ prefix is shared by all of
 them, so filter by GP / SJO / ROSPBU names.
@@ -347,7 +348,7 @@ File, Lines, What is read (custom setting / object / record type / label), Field
 
 ## Phase 0 – Setup, inventory and candidate scan (1 session, scripts only)
 1. Create folders extract\, scripts\, notes\, out\ and STATE.md.
-2. Write in STATE.md which org this project is connected to and when force-app was retrieved (ask the
+2. Write in STATE.md which org the copied force-app came from and when it was retrieved (ask the
    user; do not run any command to find out). List the metadata type folders present in
    force-app\main\default with file counts, and which are MISSING: classes, pages, components, triggers,
    objects, flows, email, emailservices, layouts, reports, sharingRules, labels, translations,
@@ -511,7 +512,7 @@ Priority items in v1.1 still marked "to be added after code analysis" or "awaiti
 > Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Output formats" + "Phases 2–4". Continue the line-by-line reading for <GP | ROSPBU | SJO> from the file and line named under "Next" in STATE.md. Use extract\methods.csv and extract\candidates.csv for those files only. Look things up in brd\KNOWLEDGE.md only when needed (search, do not read it whole). Stop after about 2,500–3,000 lines of code, update brd\STATE.md and stop.
 
 **Session 5 (consolidation):**
-> Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Phase 5". Build out\RULES-SUMMARY.md from the registers and the inventory only. Update brd\STATE.md and stop.
+> Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Phase 5". Do Phase 5: build out\RULES-SUMMARY.md and out\RULES-BY-FILE.csv from the registers and the inventory only. Update brd\STATE.md and stop.
 
 **Sessions 6… (BRDs, only if budget remains):**
 > Read brd\CLAUDE.md, brd\STATE.md and brd\BRD-TEMPLATE.md. Write out\<GP-BRD.md | ROSPBU-BRD.md | SJO-BRD-delta.md | COMMON-BRD.md + OPEN-QUESTIONS.md> from the registers and notes only. Update brd\STATE.md and stop.
