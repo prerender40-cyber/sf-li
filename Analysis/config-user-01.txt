@@ -1,0 +1,17 @@
+& {
+  # Script 31 (read-only, no Salesforce call): lists users whose 15-char ids differ only in letter case
+  # from another user in data\User.csv (script 30 v1 merged such pairs). Prints one block per user.
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  Set-Location 'C:\Users\r488423\sf-work\sf-export'; Write-Host "Folder: $(Get-Location)"
+  $u = @(Import-Csv 'data\User.csv'); $prof = @{}; $role = @{}
+  foreach ($p in @(Import-Csv 'data\Profile.csv')) { $prof[$p.Id.Substring(0, 15)] = $p.Name }
+  if (Test-Path 'data\UserRole.csv') { foreach ($r in @(Import-Csv 'data\UserRole.csv')) { $role[$r.Id.Substring(0, 15)] = $r.Name } }
+  $cnt = @{}; foreach ($x in $u) { $k = $x.Id.Substring(0, 15).ToLower(); $cnt[$k] = 1 + [int]$cnt[$k] }
+  $tw = @($u | Where-Object { $cnt[$_.Id.Substring(0, 15).ToLower()] -gt 1 } | Sort-Object { $_.Id.ToLower() }, Id)
+  Write-Host "data\User.csv: $($u.Count) users; with a case-only twin: $($tw.Count)" -ForegroundColor Cyan
+  foreach ($x in $tw) {
+    $pn = if ($x.ProfileId) { $prof["$($x.ProfileId)".Substring(0, 15)] } else { '' }
+    $rn = if ($x.UserRoleId) { $role["$($x.UserRoleId)".Substring(0, 15)] } else { '' }
+    Write-Host ("{0} | {1} | {2} | {3} | Fed={4} | Active={5} | {6} | {7} | {8}" -f $x.Id, $x.Name, $x.Email, $x.Username, $x.FederationIdentifier, $x.IsActive, $pn, $rn, $x.LanguageLocaleKey)
+  }
+}
