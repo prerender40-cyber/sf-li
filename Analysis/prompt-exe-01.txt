@@ -6,3 +6,6 @@ Read brd\CLAUDE.md, then brd\PLAN.md "Output formats" and "Phase 0". Do Phase 0.
 
 --------
 
+The force-app copy came from <org name, production or sandbox>, retrieved around <date>; record that in STATE.md. Note: our flows are the 22 you found (KNOWLEDGE.md's 29 included 7 out-of-scope ROS flows). Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Output formats" + "Phase 1". Do items 1–4 by script, then add the rule-like rows to the registers. Update brd\STATE.md and stop.
+
+--------
