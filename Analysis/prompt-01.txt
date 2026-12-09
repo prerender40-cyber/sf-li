@@ -1,0 +1,522 @@
+# Prompt pack for Claude in the Cargill VDI: hard-coded rule register (and later BRDs) for GP, ROSPBU and SJO
+
+Written 2026-12-09 by codeanalysier-2 from everything collected so far (code readback, scripts 18–31, sample SJO BRD v1.1).
+
+**Main purpose (user, 2026-12-09):** find every **hard-coded business rule and piece of logic** in the code, i.e. anything that does not come from data or configuration. The way to get it is to read every in-scope file line by line, front end (Visualforce pages, components, own JS) and back end (Apex, triggers, batches, services, flows, formulas). The deliverables are:
+1. a **rule register** per app (CSV, one row per rule, with file and lines);
+2. a **file inventory** (front end / back end, lines, status);
+3. a **summary** of which rules should become configuration tables.
+
+BRDs come last, built from the register, and only if budget remains.
+**What to take into the VDI: only this one file.** Save it as `brd\PROMPT-PACK.md` in the SFDX project. The first session ("Session S" in Part 5) makes Claude split it into the four working files. You then type the Part 5 kick-off prompts one by one, each in a new conversation. Optional: the SJO BRD v1.1 .docx in `brd\` (see Part 0).
+
+This file has six parts. **Part 0 is for you (the user) only.** Parts 1–4 become files in the VDI; Part 5 holds the prompts you type.
+
+| Part | What it is | Where it goes in the VDI |
+|---|---|---|
+| 0 | How to run it and keep the cost low | read it here; do not copy |
+| 1 | `CLAUDE.md`: standing rules, read first in every session | `brd\CLAUDE.md` (a new `brd\` folder at the project root, next to `force-app`) |
+| 2 | Knowledge base: what we already know (do not re-derive) | `brd\KNOWLEDGE.md` |
+| 3 | Work plan: phases, extraction scripts, per-app checklists, the "still unknown" list | `brd\PLAN.md` |
+| 4 | BRD template (used only in the last, optional step) | `brd\BRD-TEMPLATE.md` |
+| 5 | Kick-off prompts, one per session | type them into Claude, one per session |
+
+---
+
+## Part 0 – For you: how to run it within the $100 credit (do not copy into the VDI)
+
+**Setup: Claude Code in VS Code on another person's VDI (confirmed 2026-12-09).** The VS Code project there is an SFDX project already connected to a Cargill org. It has the code (`force-app`) but none of our data exports. The pack runs on `force-app` only.
+- **Open the SFDX project folder** (the folder that contains `force-app` and `sfdx-project.json`) in VS Code.
+- **Create a `brd\` folder at the project root** (next to `force-app`, not inside it) and save Parts 1–4 there. `sfdx-project.json` deploys only `force-app`, so `brd\` can never be deployed.
+- **Do not touch the owner's files:** no edits to `force-app`, to `sfdx-project.json`, `.forceignore` or `.sf`/`.sfdx`, and no root `CLAUDE.md` (theirs, if any, stays as it is). Our rules live in `brd\CLAUDE.md`, and every kick-off prompt starts with "Read brd\CLAUDE.md".
+- **The org is connected, so the risk is real.** Claude must not run `sf`/`sfdx` commands or the Salesforce extension's commands: no deploy, no retrieve, no "SFDX: …" actions, no queries. If the folder is a git repository: no commit, push, pull, branch switch or stash. Refuse every such permission prompt.
+- **Which org is it?** Ask the VDI owner which org the project is connected to (production or a sandbox) and when `force-app` was last retrieved. Put the answer in `brd\STATE.md`. It decides how far the BRD can say "production behaviour".
+- **Possibly incomplete metadata.** The owner's project may not hold every metadata type (reports, email templates, flows, labels, list views are often not retrieved). Phase 0 lists what is present and what is missing. If something important is missing (e.g. reports for the report builder), ask the owner to retrieve it themselves. Claude does not retrieve.
+- **In the Claude panel:**
+  - Choose a **Sonnet** model in the model picker (or `/model`).
+  - Start a **new conversation** for each session (the "new conversation" button, or `/clear`).
+- **Permission prompts:**
+  - Allow writes only under `brd\`.
+  - Allow commands that only read files (`Get-ChildItem`, `Select-String`, `Import-Csv`, and its own scripts in `brd\scripts\`).
+  - Refuse anything else.
+- **Cost:** if `/cost` is not available in the extension, check usage in the Claude Enterprise console (or ask your admin) after each session.
+**Why it is cheap:**
+- Most of the cost is input tokens: every file Claude reads stays in the conversation and is paid for again on every later turn.
+- So the pack makes Claude **write small PowerShell scripts that turn the metadata XML into compact CSV/Markdown tables**, and read only those summaries.
+- It reads Apex/Visualforce only by line range, after a `Select-String` search. It never opens a whole 3,000-line class.
+- Work is split into **short sessions** (one phase, or one part of a phase). Each session starts fresh and resumes from `STATE.md`. Old phases never sit in the context.
+- What we already know is in `KNOWLEDGE.md`, so Claude only **verifies** it and spends tokens on the **unknowns** list.
+
+**Rules for you:**
+1. **Model:** use a **Sonnet** model for everything. Do not switch to Opus: it costs several times more, and this work does not need it.
+2. **One session = one kick-off prompt** from Part 5. When Claude says the phase is done (or after about 40 turns), note the cost (`/cost`, or the usage page), then start a new conversation (or `/clear`) and paste the next kick-off.
+3. **No subagents, no "ultrathink", no parallel agents.** `CLAUDE.md` says so too.
+4. If a session drifts (reading whole files, re-reading, exploring the Remedyforce/STL/SQM apps), stop it (Esc) and point it back at `PLAN.md`.
+5. **Budget guide:**
+   - **Setup, inventory and declarative rules:** about $8–12.
+   - **The line-by-line register costs the most:** about 2,500–3,000 lines of code per session, at roughly $2–4 each. Phase 0 prints the real line totals; divide them by 3,000 to get the number of sessions.
+   - **Reserve:** keep $15.
+   - **BRDs:** only if more than $20 is left after Phase 5.
+   - **If the register would pass ~$70:** read line by line only the detail controllers, detail pages, intake services and batches. Do the small helpers by the candidate scan only, and note that in `STATE.md`.
+6. Copy the finished files out of the VDI the way you moved earlier results. They are deliberately small Markdown/CSV files with **no personal data** (roles, not names). I convert the BRD Markdown to Word in the Cargill template here.
+
+**Input:** only `force-app\main\default\` of the owner's SFDX project (classes, pages, components, triggers, objects, and whatever else was retrieved). No sample data, no access export, no custom-setting records. Counts and settings values come from our own readback here, so the VDI Claude uses `KNOWLEDGE.md` for them.
+
+**The sample SJO BRD v1.1** is not in the VDI. Part 4 copies its structure, and Phase 4 produces an SJO "delta" (what code analysis adds or corrects) rather than a full rewrite. If you can put the .docx in `brd\` too, tell Claude; it can then quote section numbers exactly. That is optional.
+
+---
+
+## Part 1 – `CLAUDE.md` (save as `brd\CLAUDE.md`; do not overwrite a root CLAUDE.md of the owner)
+
+```markdown
+# Cargill invoice apps: hard-coded rule analysis (read every session)
+
+## Purpose (in this order of priority)
+1. HARD-CODED RULE REGISTER: read every in-scope code file of the three Cargill LATAM invoice apps
+   (GP, SJO, ROSPBU) LINE BY LINE and record every business rule or piece of logic that is fixed in
+   the code (or in declarative metadata) instead of coming from data/configuration records.
+   This is the main deliverable: the new React + Node.js + PostgreSQL app must reproduce these rules
+   or turn them into configuration, and they must be documented.
+2. FILE INVENTORY: every in-scope file, split into front end (Visualforce pages and components,
+   own JavaScript/CSS in static resources, buttons/links) and back end (Apex classes, triggers,
+   batches, schedulers, REST/e-mail services, flows, formula fields, validation rules), with line
+   counts and analysis status.
+3. BRDs (later, only if budget remains): built from the register, using BRD-TEMPLATE.md.
+
+You work only from the files of this SFDX project (force-app\main\default\). This project is
+connected to a Cargill org and belongs to another person.
+
+## What counts as a hard-coded rule (record it)
+Any place where behaviour depends on a value written in the code instead of read from a record:
+- status / stage / team / queue / record type / profile / permission set / role NAMES or IDS in
+  conditions, assignments or queries (e.g. if (status == 'Pending VIP') owner = 'SJO VIP Team');
+- country, BU, ERP, company, currency, document type, invoice type, process names in conditions;
+- numbers: thresholds, tolerances, limits, percentages, day counts, sizes, batch sizes, retry counts,
+  times of day (e.g. next Monday 13:00);
+- string formats: invoice number patterns, name formats, date formats, splitting rules (3-3-rest),
+  keywords searched in text ('aceptada'), file-name or header-column names in uploads;
+- e-mail addresses, mailboxes, URLs, endpoints, API paths, template names, sender names;
+- calculations and formulas (due date, totals, tax, tolerance checks, rounding);
+- validations: condition → message → block or warn;
+- visibility and access logic in code (who may see / edit / click what, rendered/disabled conditions);
+- routing and assignment (which team/user gets the invoice next and when);
+- automatic field updates (flags, dates, user stamps) and side effects (e-mails, records created/deleted);
+- intake mapping rules (e-mail/REST/OnBase JSON → fields) and upload parsing rules;
+- declarative rules: flow conditions and actions, formula fields, validation rules, picklist
+  dependencies, default values, workflow/time triggers.
+Also record CONFIG READS separately (where the code reads a custom setting, custom metadata or a
+configuration object instead of a literal): these are NOT hard-coded and tell us what is already data-driven.
+UI behaviour IS recorded: every show/hide (rendered=, style display, JS show/hide), enable/disable
+(disabled=, readonly), required-marking, default value, button visibility and confirmation dialog,
+with its condition (status, team, role, type, country …). Use Category "UI behaviour" and Importance "UI".
+Do not record: pure styling (colours, CSS, fonts, spacing), static label text, logging, test classes
+(count them only), out-of-scope apps.
+
+## Hard rules
+1. NEVER run `sf` or `sfdx` commands, Salesforce extension commands ("SFDX: Deploy/Retrieve/…"),
+   anonymous Apex or SOQL queries. Not even read-only ones. The org is connected; everything you need is on disk.
+   If the folder is a git repository: never commit, push, pull, stash or switch branches.
+2. Never copy secrets into any output: passwords, tokens, keys, base64 credentials, session ids.
+   Record "hard-coded credential at file:line" but never its value.
+3. No personal data in outputs: user names, e-mail addresses of persons and employee ids are written
+   as <person-email:domain> / <user-id>. Functional mailboxes (e.g. routing mailboxes) may be kept.
+4. Scope = GP, SJO, ROSPBU (+ the shared objects in KNOWLEDGE.md). OUT of scope: Rosario (ROS,
+   BMCRF_ROS_* apart from BMCRF_ROS_CUIT__c and the ROS touch points in KNOWLEDGE.md), FRP, LFP, SQM,
+   STL, GHRO, CTL, EHS, HR, CBS, Remedyforce itself. ROS is not ROSPBU.
+5. Create and edit files ONLY inside brd\ (at the project root). Never change force-app,
+   sfdx-project.json, .forceignore, .sf, .sfdx, .vscode or any file of the owner.
+
+## How to read line by line without wasting budget
+- Use the Sonnet model. No subagents, no parallel agents, no extended "think hard" modes.
+- Read code in chunks of about 250 lines, in order, and never re-read a chunk.
+- After each chunk, APPEND its rules to the register file at once (do not keep them in your head),
+  then update the file's progress line in STATE.md (file, last line done).
+- One session handles about 2,500–3,000 lines of code, then ends (update STATE.md and stop).
+  Long sessions cost more than several short ones.
+- Use extract\candidates.csv (Phase 0 script) as a checklist for each chunk: every candidate line
+  must end up either in the register or marked "not a rule" in one word. Do not stop at the candidates:
+  logic without literals (e.g. a condition comparing two fields) is also a rule if it is business logic.
+- For metadata XML (fields, formulas, picklists, flows, validation rules, layouts, list views, reports,
+  e-mail templates, labels), WRITE A POWERSHELL SCRIPT that extracts what is needed into a compact
+  CSV/MD under brd\extract\, then read only that output. Save scripts in brd\scripts\.
+- Do not paste large outputs into the conversation: write files, print a 10–20 line summary.
+- Trust KNOWLEDGE.md; it tells you what is already known, so you can map rules quickly.
+
+## Files (all in brd\, paths relative to brd\)
+- KNOWLEDGE.md – what is already known
+- PLAN.md – phases and formats
+- BRD-TEMPLATE.md – for the later BRD step
+- STATE.md – progress log: org + retrieve date, phase, per-file progress (file, lines, done/partial),
+  next step, open issues. Create it in Phase 0; update it at the end of every session.
+- out\RULES-<APP>.csv – the hard-coded rule register (format in PLAN.md)
+- out\CONFIG-READS-<APP>.csv – places where the code reads configuration instead of literals
+- out\FILE-INVENTORY.csv – the file inventory (format in PLAN.md)
+- notes\<APP>-<file>.md – only for things that do not fit the register (long logic explained in prose)
+- extract\ – script outputs; scripts\ – your scripts
+
+## Environment
+Windows PowerShell 5.1. No git, java, psql; python may be missing (check once, then assume not).
+PowerShell variables are case-insensitive ($l and $L are the same). Salesforce ids are
+case-sensitive: use [StringComparer]::Ordinal hashtables for id lookups. Write files UTF-8.
+When appending CSV rows, quote every field and double inner quotes.
+
+## Writing style
+Plain, short sentences. One rule per row. Every rule cites file and line range. Mark inferred meaning
+as "(inferred)"; unclear purpose becomes a question in the register's Question column.
+```
+
+---
+
+## Part 2 – `KNOWLEDGE.md` (save as `brd\KNOWLEDGE.md`)
+
+```markdown
+# What we already know (verified from code and data, 2026-11-25 … 2026-12-09)
+
+## Paths
+- Metadata: force-app\main\default\ (relative to the project root). Which types are present is listed by
+  Phase 0 in extract\file-index.csv; do not assume a type exists until the index shows it.
+- No data files: counts, settings values and team sizes below come from an earlier analysis of the
+  sandbox data; use them as given.
+
+## The org
+Earlier analysis used sandbox `sf-cargill15` (same code/metadata as production, data older). The org connected
+to this VS Code project may differ (production or another sandbox): STATE.md records which one it is.
+If its code differs from the facts below, the code here wins; note the difference in notes\DIFFERENCES.md. Remedyforce
+(BMC ServiceDesk) org shared with many other Cargill apps; the BMCRF_ prefix is shared by all of
+them, so filter by GP / SJO / ROSPBU names.
+
+## The three apps
+| App | Main invoice object | Statuses | Users mainly |
+|---|---|---|---|
+| GP | BMCRF_GP_Invoice__c (+ BMCRF_GP_CCPP__c PO/receipt lines) | two fields: Stage (31 values) + Status (34) | Argentina grains & processing (GP), incl. Boortmalt ("Malt") |
+| SJO | SJO_Invoice__c | 13 | San José shared service center: Central America, Mexico, Colombia, Peru, Ecuador, Bolivia, Chile, Uruguay, Dominican Rep., USA |
+| ROSPBU | ROSPBU_Invoice__c | 25 | Rosario shared service center for the PBU countries: Uruguay, Bolivia, Paraguay, Ecuador, Peru, Chile, Colombia, Dominican Rep., USA |
+
+ROSPBU was split off from SJO: batches ImportSJOInvToROSPBUInvBatch,
+AddSJOInvoiceAttachentToROSPBUInvBatch, CopySJOCodeTableToROSPBUCodeTableBatch copied SJO data to ROSPBU.
+Statuses include English and Spanish values.
+
+## Our 26 objects
+GP: BMCRF_GP_Invoice__c, BMCRF_GP_CCPP__c, BMCRF_GP_CodeComputation__c (243 expense codes),
+BMCRF_GP_CSBP_Mapping__c (4,327: user ↔ country station / branch plant / center + GP team),
+BMCRF_GP_PONumber__c, BMCRF_GP_PO_Entry_Imputation_Table__c, BMCRF_GP_Rejected_Invoice__c,
+GP_Pending_Matrix__c (27 pending reasons E1–E28, no E25 → GP team), BMCRF_GP_Rest_URL__c,
+BMCRF_GP_AdminConfigPageUser__c (custom setting: GP super users), ReportId__c (custom setting: 5 GP report ids).
+SJO: SJO_Invoice__c, SJO_Code_Table__c, SJO_Configuration_Data__c (record types: Approval_Matrix,
+SJO_Batch_Data, Email_Service_Data, Filter_Mapping, From_Address, Integration_Exception, On_Base,
+SJO_On_Base_Credit_Note_Mapping, On_Base_Folder_Mapping), SJO_CUIT__c (vendor master, 1,564),
+SJO_FlowTurnOn__c (countries + BUs switched on, 13), SJO_Invoice_Custom_History__c.
+ROSPBU: ROSPBU_Invoice__c, ROSPBU_Code_Table__c, ROSPBU_Configuration_Data__c (record types:
+Email_Service_Data, From_Address, Integration_Exception, ROSPBU_Approval_Matrix), ROSPBU_CUIT__c (1,539),
+ROSPBU_FlowTurnOn__c (8 countries), BMCRF_ROSPBU_AdminConfigPageUser__c (super users).
+Shared: BMCRF_ROS_CUIT__c (GP vendor master, 45,117), BMCRF_SessionID_Url__c, BMCRF_GP_Rest_URL__c,
+BMCServiceDesk__RemedyforceSettings__c (ROSPBU tolerances: CCPP tolerance 50, minus tolerance −1,
+CCPP last N days 30, invoice tolerance 50, batch size 20; usernameforROS + a base64 service credential).
+
+## Main code per app (start here; names from the metadata listing)
+GP classes: BMCRF_GPInvoiceDetailsController (save logic, saveInvoiceDetails ≈ l.721–1217),
+BMCRF_GPViewInvoicesController (list page, per-role dynamic SOQL using CSBP mapping),
+BMCRF_GPAdminconfig (REST /GPjsondata/*, admin page), BMCRF_GPCreateInvoiceFromEmail_Prod (e-mail intake),
+BMCRF_GPAPICreateInvoice (REST /createGPAPIinvoice, the GP BOT), BMCRF_GPParseERPReport_REST
+(/gpinvoicejsondata), BMCRF_GPProcessInvoiceDetailsController, BMCRF_GPGlucovilInvoiceDetailsController,
+BMCRF_GPHeaderController, BMCRF_GPLookupController, BMCRF_GPViewAttachmentController,
+BMCRF_GP_SendEmailToCountryStation, BMCRF_GP_GetPONumber, BMCRF_GP_DeleteDocs (the only Schedulable),
+batches BMCRF_GP_InvoiceProcessBatch, _PONumbersProcessBatch, _CCPPFileProcessBatch, _ScanningBatch,
+_BOTScanningBatch, _liberarBatch, _VouchersBatch, _CEVIPControllBatch.
+GP pages: BMCRF_GPInvoiceDetails, BMCRF_GPViewInvoices, BMCRF_GPAdminConfig, BMCRF_GPProcessInvoiceDetails,
+BMCRF_GPGlucovilProvimiDetails, BMCRF_GPLookup, BMCRF_GPViewAttachment.
+SJO classes: BMCRF_SJOInvoiceDetailsController, BMCRF_SJOCreateInvoiceFromEmail, BMCRF_SJO_OnBase_Integration
+(REST /createonbaseinvoice), BMCRF_SJO_CreateInvoice_Integration, BMCRF_SJOAdminconfig, BMCRF_SJOHeaderController,
+BMCRF_SJOApproverBatchViewController, BMCRF_SJOBatchCodingInvoicesController, BMCRF_SJOInvoiceDownloadController,
+BMCRF_SJOProcessRequisitionsBatch, BMCRF_SJO_RequisitionProcessBatch, BMCRF_SJO_CUITProcessBatch,
+SJOERPFileUploadController, SJO_ParseCUITJson, SJO_ParseRequisitionJson, SJOMoveInvoiceHistoryData.
+SJO pages: BMCRF_SJOInvoiceDetails, BMCRF_SJOAdminConfig, BMCRF_SJOApproverBatchView, BMCRF_SJOBatchCodingInvoices,
+BMCRF_SJOInvoiceDownload, BMCRF_SJOProcessRequisitionsBatch, BMCRF_SJO_New_Button_Override, BMCRF_SJO_OverrideEdit.
+ROSPBU classes: BMCRF_ROSPBUInvoiceDetailsController (≈3,441 lines), BMCRF_ROSPBUHeaderController,
+BMCRF_ROSPBUCreateInvoiceFromEmail, BMCRF_ROSPBUAdminConfig_AC, BMCRF_ROSPBUERPFileUploadController,
+BMCRF_ROSPBU_RequisitionProcessBatch, BMCRF_ROSPBU_CUITProcessBatch, BMCRF_ROSPBU_ParseCUITJson,
+BMCRF_ROSPBU_ParseRequisitionJson, BMCRF_ROSPBUInvoiceDownloadController, BMCRF_ROSPBUParseERPReport,
+BMCRF_ROSPBUReportViewController.
+ROSPBU pages: BMCRF_ROSPBUInvoiceDetails, BMCRF_ROSPBUInvoiceDownload, BMCRF_ROSPBUUploadERPReport,
+BMCRF_ROSPBUReportView, BMCRF_ROSPBUAdminConfig, BMCRF_ROSPBUERPFileUpload, BMCRF_ROSPBU_OverrideEdit.
+Triggers (ours): changePendingStatus, CheckPOlinkedOrNot. Shared helper: GenerateHash.
+E-mail services: BMCRF_GP_CreateInvoices, ROSPBU Invoice creation, SJO Invoice Creation.
+Flows (ours, 29 incl. variants): BMCRF_GP_* (Notify_On_Invoice_Creation, Rejected_InvoiceEmail(+_Maunal_Rejection),
+Set_Default_Process_For_NoProcess_Invoice), GP_Send_Pending_Status_Notification(_1,_2), ROSPBU_Invoice_Creation_Notification(_1),
+ROSPBU_Invoice_OF_Approver_Notification(+_and_Invoice_Rejection_Notification), ROSPBU_Invoice_Processing_Assignment_Email_Alerts(_V2),
+ROSPBU_Manual_Invoice_Creation_Owner_Assignment(_1), SJO_Invoice_Bulk_OF_Approver_Notification, SJO_Invoice_Creation_Notification,
+SJO_Invoice_OF_Approver_Notifications, SJO_Invoice_Processing_Assignment_Email_Alerts(_1), SJO_Invoice_Rejection_Notification,
+SJO_Manual_Assignment.
+E-mail template folders: SJO_Email_Template, ROSPBU_Email_Template, BMCServiceDesk__SDE_Emails (GP_* / BMCRF_GP_*).
+
+## Teams (queues) and groups
+29 app queues: GP 18 (e.g. GP Administrative, Associator, BU Approver, BU Employee Approver, BU Exception,
+BU PO Entry, CBS Approver, CBS Exception, CBS PO Entry, Commercial, Payer, PlantSupervisor, PO Entry,
+Processing, Reception, Scanning, Super User, Tax), SJO (Exception, Indexing, Indexing BU, Requisition,
+Super User, VIP; the code also routes to "SJO Approver Team", absent in the sandbox), ROSPBU (Exception,
+Indexing, Requisition, Super User, VIP). Groups: GP_BU_Users, GP_CBS_Users, GP_General_Information_User
+(org-wide read on non-Boortmalt GP invoices), ROSPBU_SuperUser, SJO_SuperUser, BMCRF_LATAM_SJO.
+A user is in only one GP queue at a time (GP admin enforces it).
+11 app permission sets (e.g. BMCRF_SJO_Invoice_Access, *_Create_Only_Access_Indexing_User, *_Master_Data_Access,
+SJO_Report_Access 893 users, ROSPBU_Report_Access 279 users). GP access comes only via 13 Remedyforce
+profiles + 5 sharing rules; SJO/ROSPBU via permission sets.
+
+## Routing and rules already known
+- GP: GP_Pending_Matrix (pending reason → team); CSBP mapping decides which invoices a user sees
+  (branch plant / country station → csList, center → centerList) and who gets country-station e-mails;
+  Boortmalt split: users whose role contains 'Malt' see only Boortmalt invoices.
+- GP processes: SOE, Central Elevator, JDE, PO Entry, Glucovil, Provimi, each with its own chain.
+  Supplier flag MoveToProcessing_For_SOE. GP credit notes cancel the invoices they reference.
+- GP intake: e-mail service; GP BOT via REST → status "BOT Scanning", owner GP Scanning Team.
+- GP report uploads (Excel parsed in the browser, posted to REST, processed by batch): invoice processing
+  (VIP/AFIP/JDE/approvals), ApprovalFile (PO approved), ccppFile (PO lines), ScanningFile, BOTScanningFile,
+  X1liberarFile (payment released → Payed), vouchersFile, CEVipFile, SOECEFile, POEntryJDEFile,
+  GlucovilProvimiVIPFile, AprobacionesFile. AFIP is not called live: its result comes inside these files.
+- SJO intake: e-mail (From_Address config → country/BU/ERP; single vs multiple invoice creation),
+  OnBase REST /createonbaseinvoice (company → BU/ERP via On_Base rows; folder + supplier → status via
+  On_Base_Folder_Mapping: Indexing BU / Pending VIP / Indexing / Pending Coding (coding user) / Rejected;
+  no mapping → company BU/ERP rule → Pending VIP, else valid PO → Pending VIP, else Indexing BU;
+  Mexico CFDI checks incl. AP status must contain 'aceptada'; credit-note mapping Forma de Pago 99 / PUE / E),
+  manual creation. Failures logged as Integration_Exception records (≈12.5M in the sandbox).
+- SJO invoice types: PO, Direct Voucher, Financial Order; paths Normal / Turn Down; coding, approvals
+  (approval matrix: country + BU + sub-process + operator + threshold → approver / delegated approver),
+  exceptions, rejection, batch coding (Group Invoices), Financial Order batches, VIM routing (MX, CO, BU CPN).
+- SJO/ROSPBU uploads: requisition file (JDE PO status PDNXTR/PDLTTR → status/team), CUIT (vendor master upsert),
+  ERP report. ROSPBU: ERP per invoice (FTS / JDE / SOVI), Paraguay flow, PUSA BU, Insumos; outbound e-mail to
+  the OpenText routing mailbox when an invoice becomes Completed or via a "send e-mail" button.
+- Duplicate checks: SJO number + total + tax id; GP 1st + 2nd invoice number; a duplicate of a rejected invoice is allowed (verify per app).
+- SJO/ROSPBU upload pages log in from the browser with the ROS service account (security anti-pattern; do not carry over).
+- ROS touch points (only these): GP CUIT → BMCRF_ROS_CUIT__c; SJO/ROSPBU "Go back to all invoices" button opens
+  BMCRF_ROSViewInvoices (leftover); GP admin grants BMCRF_ROS_ReportAccess; GP/ROSPBU pages load BMCRF_ROSPortal static files.
+- Integrations/endpoints: named credential JDE_API (JDE LatAm); remote sites JDE DV/PY/Prod
+  (servicesdev/servicesqa/services.na.cargill.com:8443) and Azure_EndpointForJDE (login.microsoftonline.com).
+  JDE callouts are used by Remedyforce, not by invoice code (verify).
+- Reports: 496 report files match our filter: SJO_Invoice_Reports 134, BMCRF_General_Payment_Report 92 (GP),
+  ROSPBU_Invoice_Reports 30, unfiled$public 29 (some ours), BMCServiceDesk__SDE_Reports 53 (mostly CBS).
+  ReportId__c holds 5 GP report ids opened from the GP list page (Invoice, PO, History; Malt variants).
+  98 scheduled report notifications exist in the sandbox (owners unknown).
+- No approval processes, no custom metadata and no validation rules on our objects. Approvals are coded.
+- Configuration volumes (sandbox): SJO From_Address 171, On_Base 107, Folder_Mapping 1,301, Approval_Matrix 4;
+  ROSPBU From_Address 55, ROSPBU_Approval_Matrix 7 (all are upsert error logs, not approvers).
+
+## Known defects (do not turn these into requirements)
+GP 'Cancelled' vs restricted Stage picklist; SJOERPFileUpload queue query omits "SJO Indexing Team";
+SOQL injection via sortorder in the ROS list controller; credentials sent to the browser. If you find more,
+list them in notes\<APP>-defects.md with file:line.
+```
+
+---
+
+## Part 3 – `PLAN.md` (save as `brd\PLAN.md`)
+
+```markdown
+# Work plan
+
+Each phase is one or more short sessions. End every session by updating STATE.md.
+
+## Output formats
+
+### out\FILE-INVENTORY.csv (one row per file)
+App, Layer (Frontend | Backend | Declarative | Test), Kind (VF page | VF component | JS | CSS |
+Apex controller | Apex service/helper | Batch | Schedulable | REST service | E-mail service handler |
+Trigger | Flow | Formula field | Validation rule | Custom setting | Custom label set | E-mail template),
+Name, Path, Lines, Purpose (one line), Rules found (count), Status (todo | partial:<last line> | done),
+Dead/Unused (yes/no/unknown + reason).
+
+### out\RULES-<APP>.csv (the register; APP = GP, SJO, ROSPBU, COMMON)
+RuleId (GP-R0001 …), Importance (Core = business rule a user would notice | Supporting = secondary
+business behaviour | UI = screen behaviour: show/hide, enable/disable, required marks, defaults |
+Technical = implementation detail that the new app must still respect),
+Layer (Frontend | Backend | Declarative), Locations (every place it occurs: file:from-to;file:from-to …),
+Method or element (of the first location),
+Category (one of: Status transition | Routing/assignment | Validation | Calculation | Visibility/access |
+Notification | Intake mapping | Upload/parsing | Integration/endpoint | Date/time | Country/BU-specific |
+Threshold/limit | Naming/format | Duplicate check | Automatic update | Security | UI behaviour | Other),
+Rule (plain English: "When <condition>, then <effect>"), Hard-coded values (the literals, exactly),
+Applies to (invoice type / process / country / team / status), Becomes in new app (Config table <name> |
+Code rule | Not needed – reason), Known (yes = already in KNOWLEDGE.md / no = new), Question (if unclear).
+ONE ROW PER DISTINCT RULE: when the SAME logic occurs again (another branch, another method, the SJO
+logic copied into ROSPBU), add the new location to the existing row's Locations instead of a new row.
+If the logic differs in any detail (other value, other team, extra condition), it is a separate row;
+write "Variant of <RuleId>: <difference>" in the Rule text.
+Before adding a row, search the register for the same values / condition. Target size: about 150–250 rows
+per app (more with UI rules); a much larger count usually means duplicates.
+
+### out\CONFIG-READS-<APP>.csv
+File, Lines, What is read (custom setting / object / record type / label), Field(s), Used for.
+
+## Phase 0 – Setup, inventory and candidate scan (1 session, scripts only)
+1. Create folders extract\, scripts\, notes\, out\ and STATE.md.
+2. Write in STATE.md which org this project is connected to and when force-app was retrieved (ask the
+   user; do not run any command to find out). List the metadata type folders present in
+   force-app\main\default with file counts, and which are MISSING: classes, pages, components, triggers,
+   objects, flows, email, emailservices, layouts, reports, sharingRules, labels, translations,
+   staticresources, tabs, queues, groups, permissionsets, profiles, customMetadata, remoteSiteSettings,
+   namedCredentials, workflows. Report the missing list to the user; stop if classes/pages/objects are missing.
+3. scripts\inventory.ps1 → out\FILE-INVENTORY.csv: every in-scope file (names matching GP / SJO / ROSPBU,
+   incl. the BMCRF_GP / BMCRF_SJO / BMCRF_ROSPBU prefixes, the 26 objects of KNOWLEDGE.md, the triggers
+   changePendingStatus and CheckPOlinkedOrNot, GenerateHash, the SJO→ROSPBU copy batches, our flows and
+   e-mail templates, and our own JS/CSS inside static resources: unzip .resource files that are zips
+   in memory or into extract\sr\ and list only own files, not libraries like jQuery/Bootstrap).
+   Fill App, Layer, Kind, Name, Path, Lines; Status = todo. Test classes: Layer = Test, not analysed.
+   Print totals: files and lines per App × Layer. These totals are the first thing to report to the user.
+4. scripts\methods.ps1 → extract\methods.csv: per Apex class: method, start/end line (brace counting),
+   annotations (@RemoteAction, @AuraEnabled, @HttpPost/@HttpGet, webservice, global), per VF page: script
+   blocks and apex:actionFunction / remote calls / buttons with line numbers.
+5. scripts\candidates.ps1 → extract\candidates.csv: every line in the in-scope code that holds a string
+   literal compared or assigned (==, !=, =, .equals, .contains, CASE/WHEN, IN (...)), a numeric literal
+   other than 0/1, a 15/18-char Salesforce id, an e-mail address, a URL, a date/time literal, or a queue/
+   status/team/country/BU name from KNOWLEDGE.md. Columns: file, line, kind, snippet (max 160 chars,
+   e-mails masked). Print counts per file. This list guides the line-by-line reading.
+6. Order the files for Phases 2–4 in STATE.md: largest business files first (detail controllers, detail
+   pages, intake services, batches), helpers last.
+
+## Phase 1 – Declarative rules by script (1–2 sessions)
+Write one script per item, output to extract\, then turn rule-like rows into register rows (Layer =
+Declarative) without reading XML by hand:
+1. Formula fields (full formula), default values, required/unique flags, field history tracking flags.
+2. Validation rules (formula + message) on our objects (we believe there are none; confirm).
+3. Picklists: values per field, dependent picklists (controlling value → allowed values), record-type
+   restrictions. Restricted picklists matter: code that writes a value not in the list fails.
+4. Flows / process builders / workflow rules on our objects: trigger, entry criteria, decisions,
+   scheduled paths (offsets), field updates, e-mail alerts (template + recipients), Apex calls.
+5. E-mail templates: name, subject, merge fields, which flow/class uses it.
+6. Sharing rules and org-wide defaults of our objects.
+7. Custom labels used by our code (name, English value, Spanish translation if present).
+8. (opt) Reports in our report folders: report type, columns, filters, groupings, summaries (feeds the
+   report builder; skip if the reports folder is missing or the budget is tight).
+
+## Phases 2–4 – Line-by-line rule register (the main work; many short sessions)
+Phase 2 = GP, Phase 3 = ROSPBU, Phase 4 = SJO, in the file order from STATE.md.
+Per file:
+1. Read in ~250-line chunks from line 1 to the end. For pages, read markup and script blocks alike
+   (front-end rules live in rendered=, disabled=, onclick, JavaScript conditions and alerts).
+2. Per chunk: write every new hard-coded rule to out\RULES-<APP>.csv (or add the location to an
+   existing row; see "one row per distinct rule") and every config read to
+   out\CONFIG-READS-<APP>.csv; tick off the candidates of that chunk.
+3. When a file is done: set Status = done, Rules found and Dead/Unused in FILE-INVENTORY.csv; write a
+   5–10 line summary of the file at the top of notes\<APP>-files.md (purpose, main rules, open questions).
+4. Session limit ~2,500–3,000 lines; a big file may span sessions (STATE.md keeps the last line done).
+Things to look for in particular (they are known gaps):
+- status transition matrix pieces (current status + team + type → next status/team, fields set);
+- field editability per status/team (rendered/disabled conditions on the detail pages);
+- every validation message and its condition;
+- due-date, total, tax, tolerance and rounding calculations;
+- e-mail recipients, subjects and triggers in Apex/JS (not only flows);
+- upload file layouts: expected column headers/positions and per-row logic;
+- intake JSON field names and mapping;
+- country/BU/ERP-specific branches (Mexico CFDI, Paraguay, Uruguay, Argentina AFIP, Nicaragua, SAP-template
+  countries, VIM, PUSA, Insumos, Boortmalt/Malt, Glucovil/Provimi);
+- hard-coded queue/user/record type ids and e-mail addresses (they break when moved);
+- dead code: commented-out logic, unreachable branches, *_Clone / old versions (mark, do not register as rules).
+
+## Phase 5 – Consolidation (1 session)
+From the registers only (no code reading):
+- out\RULES-SUMMARY.md: per app, counts by Category and Layer; the list of proposed configuration
+  tables (from "Becomes in new app"), each with the rules and values that feed it; rules that appear in
+  more than one app (same logic in GP/SJO/ROSPBU) → COMMON; all hard-coded ids/e-mails/URLs in one table;
+  the top 20 open questions.
+- scripts\byfile.ps1 → out\RULES-BY-FILE.csv: the registers "exploded" by location (one row per file +
+  line range + RuleId + Importance + Category + Rule), sorted by file and line, so a developer working on
+  one file sees all its rules in order. Generated by script, no reading needed.
+- Check FILE-INVENTORY.csv: every in-scope file is done or explicitly skipped with a reason.
+
+## Phase 6 – BRDs (only if budget remains; 1 session per document)
+Using BRD-TEMPLATE.md, the registers and notes\ only: out\GP-BRD.md, out\ROSPBU-BRD.md,
+out\SJO-BRD-delta.md, out\COMMON-BRD.md, out\OPEN-QUESTIONS.md.
+```
+
+---
+
+## Part 4 – `BRD-TEMPLATE.md` (save as `brd\BRD-TEMPLATE.md`)
+
+```markdown
+# BRD structure (same as the approved SJO BRD v1.1, so all three read alike)
+
+Title: "Cargill – LATAM Invoice Workflow Project – Business Requirement Document – <APP> Module"
+Ids: requirements <APP>-BR-nnn (GP-BR-001…, ROSPBU-BR-001…), questions <APP>-Qnn.
+Every requirement: a short title + id, "The system shall …" sentences, then "Business Rules" bullets,
+then "Source:" file:line refs (kept in the draft; removed in the final Word version), then
+"Open questions:" ids. Mark the current screen it replaces: "Existing Salesforce screen: …".
+
+1. Executive Summary
+   1.1 Purpose (the app runs today as a Remedyforce app with its own URL; the new app has GP, SJO and
+       ROSPBU as modules of one React/Node.js/PostgreSQL app on AWS)
+   1.2 Business Objectives (platform migration; processing continuity; control & configuration;
+       data quality & reporting)
+2. Project Scope
+   2.1 In Scope (data migration: full load + parallel run + cutoff; application development: the module,
+       its admin configuration, invoice management, invoice details; integrations; security, audit and
+       compliance; reporting via the report builder)
+   2.2 Out of Scope (external systems: ERPs, AFIP, OnBase, OpenText, BOT; outbound integrations unless the
+       code has them; OCR; reports not in the current app; archival app; decommissioning; infrastructure)
+   2.3 Assumptions   2.4 Dependencies (D1, D2 …: every external sender/receiver found in the code)
+3. Business and Functional Requirements (one sub-section per current page/function, in page order)
+   3.1 Login and Authentication (Entra ID SSO; identity = employee id: FederationIdentifier is a numeric
+       employee id, not the e-mail)
+   3.2 <APP> Super User / Admin Configuration
+   3.3 Invoice Management (list views, intake channels, reports, uploads, batch functions)
+   3.4 Invoice Details (type/process/path, header fields, payment fields, status details with every
+       transition, history, save & validations, document viewer, PO/GL/CCPP data, attachments)
+   3.5 Notifications   3.6 Country-Specific Processing   3.7 Role and Action Matrix
+4. Non-Functional and Transition Requirements
+   4.1 Volumes and Performance  4.2 Availability, Concurrency, Retention, Time Zones
+   4.3 Urgency and Deadlines  4.4 Integration Monitoring and Error Handling  4.5 Transition and Cutover
+   4.6 Look and Feel (keep page structure and Spanish labels)  4.7 Enhancement Candidates
+5. Current Application Information
+   5.1 Module  5.2 Third-Party Integrations  5.3 Teams and Roles  5.4 Current Processing Flow
+   (5.4.1 intake, 5.4.2 team processing, 5.4.3 exceptions/rejection, 5.4.4 team flow by type/process,
+   5.4.5 process flows, 5.4.6 activities outside the app, 5.4.7 status changes by team)
+   5.5 Screen Inventory  5.6 Status Model  5.7 Data Migration Summary (objects, counts if known)
+   5.8 Country Usage Summary  5.9 Reference Values (picklists)  5.10 Field Access by Role
+Appendix A – Feature Coverage (every current feature → BR id or "not carried over" + reason)
+Appendix B – Open Questions (id, question, why it matters, section)
+Appendix C – Defects found in the current code (not to be rebuilt) [new, short]
+
+Writing rules: plain English; short sentences; Spanish field labels kept as in the app, with the English
+meaning in brackets the first time; no personal data; no secret values; tables for matrices; keep each
+BRD under ~60 pages of Markdown; put long matrices (fields × team × status) in a CSV next to the BRD
+and summarise them in the BRD.
+
+## SJO delta (out\SJO-BRD-delta.md)
+SJO BRD v1.1 exists (dated 03/12/2026, requirements SJO-BR-001…080, questions SJO-Q01…Q75). Do NOT rewrite it.
+Produce, per section number, only: "Add", "Correct" or "Confirm", with the new text and the source.
+Priority items in v1.1 still marked "to be added after code analysis" or "awaiting Cargill input":
+- 3.2 additional business rules after code analysis; Folder mapping fields (SJO-BR-011): the code uses folder name,
+  supplier (ID Fiscal), status (Indexing BU / Pending VIP / Indexing / Pending Coding / Rejected), coding user,
+  reject reason – confirm and add the full matching order;
+- 3.3.2 mailboxes: list the e-mail service addresses/From_Address behaviour from code (no personal mailboxes);
+- 3.3.4 Upload ERP Data and 3.3.5 Upload CUIT Data: exact columns and matching rules from code (N8);
+- 3.3.6 Group Invoices / Process OF Batches / Approver Batch View: what the code does (SJO-BR-024…026);
+- 3.4.1 / 5.10 fields each team can see and edit per status (N2);
+- 3.4.4 / 3.7 / 5.4.7 Estado values each team can select and the next team (N1);
+- 3.3.3 reports: the SJO report catalog (from reports.csv);
+- 3.4.6 validation messages (N3), 3.5 notifications (N6), 4.3 urgency/due-date rules (N4).
+```
+
+---
+
+## Part 5 – Kick-off prompts (type one per session; start a new conversation between sessions)
+
+**Session S (one time: unpack this file).** Save this whole file as `brd\PROMPT-PACK.md` first, then:
+> Read brd\PROMPT-PACK.md from "## Part 1" to the end (skip Part 0). Create these files by copying the contents of each fenced markdown block exactly, without changes: Part 1 → brd\CLAUDE.md, Part 2 → brd\KNOWLEDGE.md, Part 3 → brd\PLAN.md, Part 4 → brd\BRD-TEMPLATE.md. Then print the line count of each file and stop. Do nothing else.
+
+**Session 0 (setup, inventory, candidates):**
+> Read brd\CLAUDE.md, then brd\PLAN.md "Output formats" and "Phase 0". Do Phase 0. Skim brd\KNOWLEDGE.md headings and the "Main code per app" and "Teams" sections only. Report the file/line totals per app and layer and the missing metadata types. Update brd\STATE.md and stop.
+
+**Sessions 1a/1b (declarative rules):**
+> Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Output formats" + "Phase 1". Do items 1–4 (1a) / items 5–8 (1b) by script, then add the rule-like rows to the registers. Update brd\STATE.md and stop.
+
+**Sessions 2…, 3…, 4… (line-by-line register; repeat until every file is done):**
+> Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Output formats" + "Phases 2–4". Continue the line-by-line reading for <GP | ROSPBU | SJO> from the file and line named under "Next" in STATE.md. Use extract\methods.csv and extract\candidates.csv for those files only. Look things up in brd\KNOWLEDGE.md only when needed (search, do not read it whole). Stop after about 2,500–3,000 lines of code, update brd\STATE.md and stop.
+
+**Session 5 (consolidation):**
+> Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Phase 5". Build out\RULES-SUMMARY.md from the registers and the inventory only. Update brd\STATE.md and stop.
+
+**Sessions 6… (BRDs, only if budget remains):**
+> Read brd\CLAUDE.md, brd\STATE.md and brd\BRD-TEMPLATE.md. Write out\<GP-BRD.md | ROSPBU-BRD.md | SJO-BRD-delta.md | COMMON-BRD.md + OPEN-QUESTIONS.md> from the registers and notes only. Update brd\STATE.md and stop.
+
+**If a session runs out of context or budget:**
+> Read brd\CLAUDE.md and brd\STATE.md. Continue the step named under "Next" in STATE.md only.
+
+**What to bring back out of the VDI** (no secrets; person names/e-mails already masked): everything in `brd\out\`, `brd\notes\`, `brd\STATE.md`, and `brd\extract\methods.csv` + `candidates.csv` (useful for our developers).
