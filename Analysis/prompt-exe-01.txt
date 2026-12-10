@@ -89,4 +89,29 @@ Check sizes, update brd\STATE.md (Next = "Phase 6 BRDs (optional)") and stop.
 
 --------------------------------------------------
 
+######### PHASE - 6
+##### 1 - GP BRD
+
+Read brd\CLAUDE.md, brd\STATE.md and brd\BRD-TEMPLATE.md. Write out\GP-BRD.md following BRD-TEMPLATE.md, from out\RULES-GP.csv, out\RULES-COMMON.csv, out\CONFIG-READS-GP.csv, out\QUERIES-GP.csv, out\RULES-SUMMARY.md, out\DEFECTS.md, out\SECURITY.md, out\OPEN-QUESTIONS.md and notes\GP-files.md only; do not read code; read the CSVs through scripts grouped by Category, not whole. Every requirement cites its RuleIds; known defects go in a "Current-system defects (do not carry over)" section, not as requirements; open questions reuse the ids from OPEN-QUESTIONS.md. Write the file section by section, saving after each section. If the context gets large, save, note the last finished section under "Next" in STATE.md and stop. When finished, print the size, update STATE.md and stop.
+
+------------
+
+##### 2 - ROSPBU BRD
+
+Read brd\CLAUDE.md, brd\STATE.md and brd\BRD-TEMPLATE.md. Write out\ROSPBU-BRD.md following BRD-TEMPLATE.md, from out\RULES-ROSPBU.csv, out\RULES-COMMON.csv, out\CONFIG-READS-ROSPBU.csv, out\QUERIES-ROSPBU.csv, out\RULES-SUMMARY.md, out\DEFECTS.md, out\SECURITY.md, out\OPEN-QUESTIONS.md and notes\ROSPBU-files.md only; do not read code; read the CSVs through scripts grouped by Category, not whole. Every requirement cites its RuleIds; known defects go in a "Current-system defects (do not carry over)" section, not as requirements; open questions reuse the ids from OPEN-QUESTIONS.md. Write the file section by section, saving after each section. If the context gets large, save, note the last finished section under "Next" in STATE.md and stop. When finished, print the size, update STATE.md and stop.
+
+------------
+
+##### 3 - SJO v2 BRD
+
+Read brd\CLAUDE.md, brd\STATE.md and brd\BRD-TEMPLATE.md. Write out\SJO-BRD.md as a complete BRD (a full v2 draft, not a delta) following BRD-TEMPLATE.md, from out\RULES-SJO.csv, out\RULES-COMMON.csv, out\CONFIG-READS-SJO.csv, out\QUERIES-SJO.csv, out\RULES-SUMMARY.md, out\DEFECTS.md, out\SECURITY.md, out\OPEN-QUESTIONS.md and notes\SJO-files.md only; do not read code; read the CSVs through scripts grouped by Category, not whole. Where an SJO rule is a "Variant of ROSPBU-Rnnnn", write the requirement in full for SJO (do not refer the reader to the ROSPBU BRD) and state the SJO-specific values. Every requirement cites its RuleIds; known defects go in a "Current-system defects (do not carry over)" section, not as requirements; open questions reuse the ids from OPEN-QUESTIONS.md. Write the file section by section, saving after each section. If the context gets large, save, note the last finished section under "Next" in STATE.md and stop. When finished, print the size, update STATE.md and stop.
+
+------------
+
+##### 4 - COMMON BRD
+
+Read brd\CLAUDE.md, brd\STATE.md and brd\BRD-TEMPLATE.md. Write out\COMMON-BRD.md following BRD-TEMPLATE.md (use only the sections that apply), from out\RULES-COMMON.csv, out\CONFIG-READS-COMMON.csv, out\QUERIES-COMMON.csv, the cross-app COMMON candidate families and configuration-table families in out\RULES-SUMMARY.md, and the COMMON entries in out\DEFECTS.md, out\SECURITY.md and out\OPEN-QUESTIONS.md only; do not read code; read the CSVs through scripts, not whole. Cover the shared triggers and helpers, and for each cross-app family describe the one shared requirement plus the per-app differences (GP / ROSPBU / SJO values), citing the RuleIds of every app. Every requirement cites its RuleIds; known defects go in a "Current-system defects (do not carry over)" section, not as requirements; open questions reuse the ids from OPEN-QUESTIONS.md. Save after each section. If the context gets large, save, note the last finished section under "Next" in STATE.md and stop. When finished, print the size, update STATE.md and stop.
+
+---------------------------------------------------------
+
 
