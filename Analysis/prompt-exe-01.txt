@@ -67,6 +67,17 @@ Check every new CSV (column counts), print the sizes in KB of all files in out\,
 
 ------------
 
+##### PROMPT 5a2
+
+Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Output formats". Close the gaps listed in out\COVERAGE.md:
+1. The 20 GP list views, 17 ROSPBU list views and 6 ROSPBU buttons/links: extract them by script (list views: object, label, filter scope, filters with values, columns, visible to; buttons: label, type, target URL or page, hard-coded ids/values). Register the rule-like ones in RULES-GP.csv / RULES-ROSPBU.csv with the next free RuleIds (Importance UI unless a filter defines a team's work list, then Core; use "Variant of SJO-Rnnnn" where an SJO list view row is the same), and set their inventory rows to done with Rules found.
+2. Set the 40 test-class inventory rows to skipped with reason "test class".
+3. Fix the Category of SJO-R0268 and ROSPBU-R0215 (pick the right Category; "Technical" is an Importance).
+4. Re-run scripts\phase5.py so COVERAGE.md, RULES-BY-FILE.csv, RULES-CORE.csv and the counts include these changes.
+Check the CSVs (column counts, unique RuleIds), print COVERAGE.md's table and the sizes in KB, update brd\STATE.md (Next = "Phase 5b") and stop.
+
+------------
+
 ##### PROMPT 5b
 
 Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Phase 5". Do the writing part of Phase 5 from the registers, QUERIES, CONFIG-READS, COVERAGE.md and the notes\ files only; do not read code; read large CSVs through scripts (filter/group), not whole. Write:
