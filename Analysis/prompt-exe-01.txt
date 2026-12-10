@@ -17,7 +17,7 @@ Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Output formats" + "Phase 1". D
 
 --------------
 
-######### Session 2
+######### PHASE 2 - GP
 
 Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Output formats" + "Phases 2–4". Continue the line-by-line reading for GP from the file and line named under "Next" in STATE.md. Use extract\methods.csv and extract\candidates.csv for those files only. When code uses a custom label, take its English text from the labels extract; when it fires an e-mail alert, link it via extract\flow-alerts.csv. Look things up in brd\KNOWLEDGE.md only when needed (search, do not read it whole). Stop after about 2,500–3,000 lines of code, update brd\STATE.md and stop.
 
@@ -27,9 +27,15 @@ Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Output formats" + "Phases 2–
 
 -------------
 
-##### PHASE 3
+##### PHASE 3 - ROSPBU
 
 Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Output formats" + "Phases 2–4". Continue the line-by-line reading for ROSPBU from the file and line named under "Next" in STATE.md. Use extract\methods.csv and extract\candidates.csv for those files only. When code uses a custom label, take its English text from the labels extract; when it fires an e-mail alert, link it via extract\flow-alerts.csv. When a ROSPBU rule is the same logic as an existing GP rule, keep it as its own ROSPBU row but add "Variant of GP-Rnnnn" (do not copy GP rows). Look things up in brd\KNOWLEDGE.md only when needed (search, do not read it whole). Stop after about 2,500–3,000 lines of code. Before stopping, run one quick script check on out\RULES-ROSPBU.csv, out\CONFIG-READS-ROSPBU.csv and out\FILE-INVENTORY.csv: every row has the header's column count, no RuleId appears twice, and the inventory rows you touched have the right Status and Rules found; fix anything wrong and update outdated notes on those rows. Also print the size in KB of every file in out\. Then update brd\STATE.md and stop.
 
 -----------
+
+###### PHASE 4 - SJO
+
+Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Output formats" + "Phases 2–4". Continue the line-by-line reading for SJO from the file and line named under "Next" in STATE.md. RULES-SJO.csv already has rows from Phase 1: check its header and the next free RuleId before appending. Use extract\methods.csv and extract\candidates.csv for those files only. When code uses a custom label, take its English text from the labels extract; when it fires an e-mail alert, link it via extract\flow-alerts.csv. When an SJO rule is the same logic as an existing GP or ROSPBU rule, keep it as its own SJO row but add "Variant of <RuleId>" (do not copy rows). When a rule is already described in KNOWLEDGE.md (including SJO BRD v1.1 items), set Known = yes and add the SJO-BR id if there is one; search KNOWLEDGE.md for it, do not read it whole. When all SJO files are done, read the COMMON files the same way into out\RULES-COMMON.csv and out\CONFIG-READS-COMMON.csv. Stop after about 2,500–3,000 lines of code. Before stopping, run one quick script check on the RULES and CONFIG-READS files you wrote to and out\FILE-INVENTORY.csv: every row has the header's column count, no RuleId appears twice, and the inventory rows you touched have the right Status and Rules found; fix anything wrong and update outdated notes on those rows. Also print the size in KB of every file in out\. Then update brd\STATE.md and stop.
+
+---------
 
