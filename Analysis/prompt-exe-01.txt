@@ -80,7 +80,7 @@ Check the CSVs (column counts, unique RuleIds), print COVERAGE.md's table and th
 
 ##### PROMPT 5b
 
-Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Phase 5". Do the writing part of Phase 5 from the registers, QUERIES, CONFIG-READS, COVERAGE.md and the notes\ files only; do not read code; read large CSVs through scripts (filter/group), not whole. Write:
+Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Phase 5". First fix GP-R0208 (its Importance "Threshold/limit" is a Category: set Category accordingly and pick the right Importance), and replace the outdated per-app count tables in STATE.md with the current ones from scripts\phase5_counts.md. Then do the writing part of Phase 5 from the registers, QUERIES, CONFIG-READS, COVERAGE.md and the notes\ files only; do not read code; read large CSVs through scripts (filter/group), not whole. Write:
 1. out\RULES-SUMMARY.md as described in Phase 5 (counts, proposed configuration tables with the rules and values feeding them, cross-app rules → COMMON candidates, one table of all hard-coded ids / e-mails / URLs / dates, top 20 open questions). Keep it under about 40 KB.
 2. out\DEFECTS.md: every rule or note that describes a likely defect, dead code that still matters, or behaviour that differs from what the screen says; one row each: App, RuleId or file:line, Defect, Effect for users, Recommendation for the new app (fix / keep behaviour / ask business). Group by app, most serious first.
 3. out\SECURITY.md: stored or browser-exposed credentials (names of settings only, never values), missing server-side checks, disabled access checks, unauthenticated e-mail services, hard-coded URLs/ids that break between orgs, SOQL built from user input. Each with location and recommendation.
