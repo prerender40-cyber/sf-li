@@ -112,6 +112,39 @@ Read brd\CLAUDE.md, brd\STATE.md and brd\BRD-TEMPLATE.md. Write out\SJO-BRD.md a
 
 Read brd\CLAUDE.md, brd\STATE.md and brd\BRD-TEMPLATE.md. Write out\COMMON-BRD.md following BRD-TEMPLATE.md (use only the sections that apply), from out\RULES-COMMON.csv, out\CONFIG-READS-COMMON.csv, out\QUERIES-COMMON.csv, the cross-app COMMON candidate families and configuration-table families in out\RULES-SUMMARY.md, and the COMMON entries in out\DEFECTS.md, out\SECURITY.md and out\OPEN-QUESTIONS.md only; do not read code; read the CSVs through scripts, not whole. Cover the shared triggers and helpers, and for each cross-app family describe the one shared requirement plus the per-app differences (GP / ROSPBU / SJO values), citing the RuleIds of every app. Every requirement cites its RuleIds; known defects go in a "Current-system defects (do not carry over)" section, not as requirements; open questions reuse the ids from OPEN-QUESTIONS.md. Save after each section. If the context gets large, save, note the last finished section under "Next" in STATE.md and stop. When finished, print the size, update STATE.md and stop.
 
+-----------
+
+##### 1 - Fix up GP
+
+Read brd\CLAUDE.md, brd\STATE.md and section 5.10 of brd\BRD-TEMPLATE.md. Fix up out\GP-BRD.md; do not read code; read CSVs through scripts.
+1. Build out\GP-FIELD-ACCESS.csv from the visibility / editability / required-field rows of out\RULES-GP.csv (filter by Category and Layer with a script, then read only those rows): columns Screen, Field or element, Team/role, Status (or "any"), Access (hidden | read-only | editable | required), Condition, RuleIds. Only record what the rules state; do not infer missing cells. Then replace the 5.10 placeholder with a short explanation and a summary table (per team: which field groups are editable in which statuses), pointing to the CSV.
+2. Check the role/action matrix in the BRD against the rules: mark each cell "confirmed (RuleId)" or "inferred".
+3. Replace every "see register" with the actual values (main values plus "and n more (RuleIds)" if long).
+4. By script, check the whole BRD: every cited RuleId exists in the registers, every GP-Qnn exists in out\OPEN-QUESTIONS.md, every referenced requirement id exists, and no "see register" remains. Fix what fails.
+Print the sizes, update brd\STATE.md and stop.
+
+------------
+
+##### 2 - Fix up ROSPBU
+
+Read brd\CLAUDE.md, brd\STATE.md and section 5.10 of brd\BRD-TEMPLATE.md. Fix up out\ROSPBU-BRD.md; do not read code; read CSVs through scripts.
+1. Build out\ROSPBU-FIELD-ACCESS.csv from the visibility / editability / required-field rows of out\RULES-ROSPBU.csv (filter by Category and Layer with a script, then read only those rows): columns Screen, Field or element, Team/role, Status (or "any"), Access (hidden | read-only | editable | required), Condition, RuleIds. Only record what the rules state; do not infer missing cells. Then replace the 5.10 placeholder with a short explanation and a summary table (per team: which field groups are editable in which statuses), pointing to the CSV.
+2. Check the role/action matrix in ROSPBU-BR-049 against the rules: mark each cell "confirmed (RuleId)" or "inferred".
+3. By script, check the whole BRD: every cited RuleId exists in the registers, every ROSPBU-Qnn exists in out\OPEN-QUESTIONS.md and is relevant to ROSPBU, every referenced requirement id exists, and no "see register" remains. Fix what fails.
+Print the sizes, update brd\STATE.md and stop.
+
+--------
+
+##### 3 - Fix up SJO
+
+Read brd\CLAUDE.md, brd\STATE.md and section 5.10 of brd\BRD-TEMPLATE.md. Fix up out\SJO-BRD.md; do not read code; read CSVs through scripts.
+1. Build out\SJO-FIELD-ACCESS.csv from the visibility / editability / required-field rows of out\RULES-SJO.csv (filter by Category and Layer with a script, then read only those rows): columns Screen, Field or element, Team/role, Status (or "any"), Access (hidden | read-only | editable | required), Condition, RuleIds. Only record what the rules state; do not infer missing cells. Then replace the 5.10 placeholder with a short explanation and a summary table (per team: which field groups are editable in which statuses), pointing to the CSV.
+2. Check the role matrix in section 3.7 against the rules: mark each cell "confirmed (RuleId)" or "inferred".
+3. Renumber the requirements so there is no gap (SJO-BR-036 to 039 are missing), updating every reference to them.
+4. Check every row of Appendix B: keep only questions that concern SJO or all apps; remove the others.
+5. By script, check the whole BRD: every cited RuleId exists in the registers, every SJO-Qnn exists in out\OPEN-QUESTIONS.md, every referenced requirement id exists, and no "see register" remains. Fix what fails.
+Print the sizes, update brd\STATE.md and stop.
+
 ---------------------------------------------------------
 
 
