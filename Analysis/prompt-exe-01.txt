@@ -145,6 +145,17 @@ Read brd\CLAUDE.md, brd\STATE.md and section 5.10 of brd\BRD-TEMPLATE.md. Fix up
 5. By script, check the whole BRD: every cited RuleId exists in the registers, every SJO-Qnn exists in out\OPEN-QUESTIONS.md, every referenced requirement id exists, and no "see register" remains. Fix what fails.
 Print the sizes, update brd\STATE.md and stop.
 
+--------
+
+##### 4 - Fix up COMMON
+
+Read brd\CLAUDE.md and brd\STATE.md. Fix up out\COMMON-BRD.md; do not read code; read CSVs through scripts.
+1. Wherever a requirement lists only "first n ids (+N)", replace it with the full list of RuleIds for that family, taken by script from the registers (the same family membership as in out\RULES-SUMMARY.md).
+2. Where the document points to the SJO or ROSPBU BRD for per-app values (upload limits, file types and any others), fill in the actual GP / ROSPBU / SJO values from out\RULES-<APP>.csv instead.
+3. Check D-C1 ("contains, last match wins") against the rule rows it is based on; mark it "confirmed (RuleId)" or "inferred".
+4. By script, check the whole BRD: every cited RuleId exists in the registers, every question id exists in out\OPEN-QUESTIONS.md, every referenced requirement id exists, and no "first n ids (+N)" or "see ... BRD" remains. Fix what fails.
+Print the size, update brd\STATE.md and stop.
+
 ---------------------------------------------------------
 
 
