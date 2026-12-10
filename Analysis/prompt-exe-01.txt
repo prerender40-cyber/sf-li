@@ -52,7 +52,30 @@ First time only (skip if STATE.md says done): add a row for each Database.getQue
 Then take out\QUERIES-<APP>.csv rows with empty Purpose in the order GP, ROSPBU, SJO, COMMON. For each, read only the method around it (line range from extract\methods.csv; for triggers, the trigger block), not whole files. Fill Purpose (one short line); fill a blank Object or Method; for "SOQL dynamic" rows fill Fields/Filter with the pieces that build the query and say which are hard-coded or come from settings/mapping; restore functional mailboxes in Filter (keep person e-mails masked as in CLAUDE.md); fill RuleIds by searching the matching RULES-<APP>.csv for that file and method. Where an SJO method is identical to its ROSPBU twin (scripts\sjo_diff.py), copy the ROSPBU query's Purpose with "same as Q-ROSPBU-nnnn".
 Stop after about 2,500 lines read. Before stopping, check the QUERIES files you wrote (column counts, unique QueryIds, how many rows still have empty Purpose per app), print the sizes in KB, update brd\STATE.md and stop.
 
--------
+-------------------------------------------------------------------------------
 
+##### PHASE 5
+##### PROMPT 5a
+
+Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Output formats" + "Phase 5". Do the script part of Phase 5 only; do not read code. Build, by script:
+1. Coverage check: per app and layer, sum the line counts of FILE-INVENTORY rows that are done (and separately skipped/test/0-rule) and compare with the Phase 0 totals in STATE.md; list any in-scope file that is not done, with its reason. Write out\COVERAGE.md (short table).
+2. out\RULES-BY-FILE.csv as described in Phase 5 (one row per location, sorted by file and line), plus a QueryIds column filled from the QUERIES files by file and method.
+3. out\RULES-CORE.csv: all register rows with Importance = Core, all apps together, sorted by App then Category; keep only RuleId, App, Layer, Category, Rule, Hard-coded values, Becomes in new app, Question.
+4. out\FIELD-USAGE.csv from the QUERIES files: one row per Object + Field with columns Object, Field, Read by (apps), Written by (apps), Filtered on (yes/no), QueryIds (max 10, then "+n more"). Skip test-class rows.
+5. Counts per app: rules by Importance, Category and Layer; queries by Kind; rules marked "Variant of".
+Check every new CSV (column counts), print the sizes in KB of all files in out\, put the counts from step 5 into STATE.md, set Next to "Phase 5b" and stop.
+
+------------
+
+##### PROMPT 5b
+
+Read brd\CLAUDE.md, brd\STATE.md and brd\PLAN.md "Phase 5". Do the writing part of Phase 5 from the registers, QUERIES, CONFIG-READS, COVERAGE.md and the notes\ files only; do not read code; read large CSVs through scripts (filter/group), not whole. Write:
+1. out\RULES-SUMMARY.md as described in Phase 5 (counts, proposed configuration tables with the rules and values feeding them, cross-app rules → COMMON candidates, one table of all hard-coded ids / e-mails / URLs / dates, top 20 open questions). Keep it under about 40 KB.
+2. out\DEFECTS.md: every rule or note that describes a likely defect, dead code that still matters, or behaviour that differs from what the screen says; one row each: App, RuleId or file:line, Defect, Effect for users, Recommendation for the new app (fix / keep behaviour / ask business). Group by app, most serious first.
+3. out\SECURITY.md: stored or browser-exposed credentials (names of settings only, never values), missing server-side checks, disabled access checks, unauthenticated e-mail services, hard-coded URLs/ids that break between orgs, SOQL built from user input. Each with location and recommendation.
+4. out\OPEN-QUESTIONS.md: all open questions from the registers, QUERIES and STATE.md, de-duplicated, grouped by app and topic, each with its RuleIds and who can answer (business / Salesforce admin / data).
+Check sizes, update brd\STATE.md (Next = "Phase 6 BRDs (optional)") and stop.
+
+--------------------------------------------------
 
 
